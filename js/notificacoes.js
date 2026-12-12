@@ -6,9 +6,10 @@
 import { getApps, initializeApp }   from "https://www.gstatic.com/firebasejs/10.11.0/firebase-app.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-auth.js";
 import { getFirestore, collection, query, orderBy, where,
-         onSnapshot, doc, getDoc, updateDoc, setDoc, serverTimestamp }
+         onSnapshot, doc, getDoc, updateDoc, setDoc, serverTimestamp, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore.js";
-import { FIREBASE_CONFIG, EMAILS_CRV, RE_SUPERINTENDENTE, srDoSuperintendente, emailSuperintendencia, mesmoUsuario, emailCanonico, pendentesDe } from "./config-crv.js?v=7";
+import { FIREBASE_CONFIG, EMAILS_CRV, RE_SUPERINTENDENTE, srDoSuperintendente, emailSuperintendencia, mesmoUsuario, emailCanonico, pendentesDe,
+         marcarMinhaAcao } from "./config-crv.js?v=8";
 import { avisoParaMim, ouvirAvisosAtivos, meusAvisosLidos, confirmarLeitura, textoAvisoHtml } from "./avisos.js?v=3";
 import { garantirEquipe } from "./equipe-crv.js?v=2";
 import { definirContador, limparContador } from "./badge-app.js";
@@ -968,21 +969,30 @@ window._ntfFecharConf = function() {
   _pendConf = null;
 };
 
+// Assinar/negar numa transação (mesma regra do Painel): só as linhas pendentes da
+// própria pessoa; a hora oficial é a do servidor (acoesEm.a<posição>).
+async function _ntfRegistrarAcao(id, status, motivo) {
+  const ref = doc(_db, 'solicitacoes', id);
+  await runTransaction(_db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Documento não encontrado.');
+    const s = snap.data();
+    if (s.statusGeral === 'cancelado') throw new Error('Esta solicitação foi cancelada.');
+    const { assinantes, posicoes } = marcarMinhaAcao(s.assinantes, _emailUsuario, status, motivo);
+    if (!posicoes.length) throw new Error('Não há assinatura pendente sua neste documento.');
+    const upd = { assinantes, pendentesDe: pendentesDe(assinantes, s.statusGeral), atualizadoEm: serverTimestamp() };
+    posicoes.forEach(i => { upd['acoesEm.a' + i] = serverTimestamp(); });
+    tx.update(ref, upd);
+  });
+}
+
 window._ntfAssinar = async function() {
   if (!_pendConf || !_emailUsuario) return;
   const btn = document.getElementById('ntf-conf-ok');
   if (btn) { btn.disabled = true; btn.textContent = 'Assinando…'; }
 
   try {
-    const ref  = doc(_db, 'solicitacoes', _pendConf.id);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new Error('Documento não encontrado.');
-    const assinantes = (snap.data().assinantes || []).map(a =>
-      mesmoUsuario(a.email, _emailUsuario)
-        ? { ...a, status: 'assinado', dataAcao: new Date().toISOString() }
-        : a
-    );
-    await updateDoc(ref, { assinantes, pendentesDe: pendentesDe(assinantes), atualizadoEm: serverTimestamp() });
+    await _ntfRegistrarAcao(_pendConf.id, 'assinado');
     _ntfFecharConf();
     _ntfToast('✅ Documento assinado com sucesso!');
   } catch (e) {
@@ -1020,15 +1030,7 @@ window._ntfNegar = async function() {
   if (btn) { btn.disabled = true; btn.textContent = 'Negando…'; }
 
   try {
-    const ref  = doc(_db, 'solicitacoes', _pendConf.id);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new Error('Documento não encontrado.');
-    const assinantes = (snap.data().assinantes || []).map(a =>
-      mesmoUsuario(a.email, _emailUsuario)
-        ? { ...a, status: 'negado', motivo, dataAcao: new Date().toISOString() }
-        : a
-    );
-    await updateDoc(ref, { assinantes, pendentesDe: pendentesDe(assinantes), atualizadoEm: serverTimestamp() });
+    await _ntfRegistrarAcao(_pendConf.id, 'negado', motivo);
     _ntfFecharNeg();
     _ntfToast('❌ Assinatura negada.');
   } catch (e) {

@@ -13,7 +13,7 @@ import { getAuth, onAuthStateChanged }
                              from "https://www.gstatic.com/firebasejs/10.11.0/firebase-auth.js";
 import { getFirestore, doc, getDoc, addDoc, updateDoc, collection, serverTimestamp }
                              from "https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore.js";
-import { FIREBASE_CONFIG as firebaseConfig, emailCanonico, indiceSolicitacao } from "../../js/config-crv.js?v=7";
+import { FIREBASE_CONFIG as firebaseConfig, emailCanonico, indiceSolicitacao, limparHtmlOficio } from "../../js/config-crv.js?v=8";
 
 /*
  * Usa o app DEFAULT (sem nome) para compartilhar a sessão com o site
@@ -111,7 +111,7 @@ onAuthStateChanged(auth, async (user) => {
       const uObj = uns.find(u => u.em === unidadeOrigem) || {};
       const dados = {
         titulo,
-        conteudo,
+        conteudo:           limparHtmlOficio(conteudo),
         resumo:             resumo || '',
         presos:             (presos || []).map(p => ({ nome: p.nome || '', ipen: p.ipen || '' })),
         emailUnidadeOrigem: unidadeOrigem,
@@ -149,7 +149,7 @@ onAuthStateChanged(auth, async (user) => {
       if (!snap.exists()) throw new Error('Pedido não encontrado.');
       const atual = snap.data();
       const uns   = typeof getUns === 'function' ? getUns() : (typeof UNS !== 'undefined' ? UNS : []);
-      const comuns = { titulo, conteudo, resumo, estadoGerador,
+      const comuns = { titulo, conteudo: limparHtmlOficio(conteudo), resumo, estadoGerador,
                        presos: (presos || []).map(p => ({ nome: p.nome || '', ipen: p.ipen || '' })),
                        ...(transf ? { transf } : {}) };
       if (modo === 'crv') {
@@ -162,15 +162,27 @@ onAuthStateChanged(auth, async (user) => {
         await updateDoc(ref, { ...comuns, retificado: true });
         return;
       }
-      const novos = assinantes.map(a => ({
-        email: a.email, nome: a.nome, emailUnidade: a.emailUnidade || '',
-        status: 'pendente', dataAcao: null, motivo: null,
-        ...(a.emExercicio ? { emExercicio: true, cargo: a.cargo || '', unidade: a.unidade || '' } : {}),
-      }));
+      /* Reenvio: os SIGNATÁRIOS NÃO MUDAM (mesmas pessoas, mesma ordem). Só voltam a
+         pendente. Para trocar quem assina, cancela-se o pedido e cria-se outro.
+         (As regras do Firestore recusam qualquer troca.) */
+      const chave = l => (l || []).map(a => emailCanonico(a.email)).sort().join('|');
+      if (chave(assinantes) !== chave(atual.assinantes)) {
+        throw new Error('Os signatários não podem ser alterados no reenvio. Para mudar quem assina, cancele este pedido e crie um novo.');
+      }
+      // mesma ordem do pedido original; nome/cargo podem ser atualizados (ex.: novo Diretor na mesma conta)
+      const novos = (atual.assinantes || []).map(a => {
+        const n = assinantes.find(x => emailCanonico(x.email) === emailCanonico(a.email)) || {};
+        return {
+          email: a.email, nome: n.nome || a.nome, emailUnidade: a.emailUnidade || '',
+          status: 'pendente', dataAcao: null, motivo: null,
+          ...(n.emExercicio || a.emExercicio
+              ? { emExercicio: true, cargo: n.cargo || a.cargo || '', unidade: n.unidade || a.unidade || '' } : {}),
+        };
+      });
       const novo = { ...atual, assinantes: novos, statusGeral: 'em_andamento' };
       await updateDoc(ref, {
         ...comuns,
-        assinantes: novos, statusGeral: 'em_andamento',
+        assinantes: novos, statusGeral: 'em_andamento', acoesEm: {},
         versao: (atual.versao || 1) + 1,
         correcao: { motivo, porEmail: user.email, porNome: user.displayName || user.email, em: Date.now() },
         reenviadoEm: serverTimestamp(), atualizadoEm: serverTimestamp(),

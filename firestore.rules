@@ -11,8 +11,9 @@ rules_version = '2';
 // Perfis:
 //   CRV              → lista fixa (igual a js/config-crv.js)
 //   Superintendente  → sr01sr@ … sr08sr@ OU sr01@ … sr08@pp.sc.gov.br (e-mail confirmado)
-//   Diretor(a)       → xxxdir@pp.sc.gov.br ou login alternativo (aliasDiretor) (e-mail confirmado)
-//   CPEN             → xxxcpen@pp.sc.gov.br             (e-mail confirmado)
+//   Diretor(a)       → conta da função listada em perfis_institucionais (ou login
+//                      alternativo — aliasDiretor) (e-mail confirmado)
+//   CPEN             → conta da função listada em perfis_institucionais (e-mail confirmado)
 //   Servidor         → e-mail pessoal com cadastro APROVADO em usuarios_cadastrados
 //
 // "E-mail confirmado" impede que alguém crie agora uma conta falsa
@@ -76,11 +77,27 @@ service cloud.firestore {
       return e.lower() in aliasDiretor() ? aliasDiretor()[e.lower()]
            : ehEmailSR(e.lower()) ? 'sr' + e.lower().split('@')[0].split('sr')[1] + 'sr@pp.sc.gov.br' : e;
     }
+    // Diretor(a) e CPEN: LISTA FECHADA na coleção perfis_institucionais
+    // (id = e-mail da conta da função, ex.: pr05dir@pp.sc.gov.br →
+    //  { perfil: 'dir', unidade: 'pr05@pp.sc.gov.br' }). A lista é gravada só pela
+    // tarefa "contas-institucionais" (conta de serviço). Antes, bastava o e-mail
+    // terminar em "dir@" — um servidor "valdir@pp.sc.gov.br" virava Diretor.
+    function docPerfil() {
+      return /databases/$(database)/documents/perfis_institucionais/$(meuEmailBase());
+    }
+    function perfilInst() {
+      let d = docPerfil();
+      return exists(d) ? get(d).data : {};
+    }
+    function temPerfil(p) {
+      let x = perfilInst();
+      return logado() && confirmado() && x.get('perfil', '') == p && x.get('ativo', true) == true;
+    }
     function isDir() {
-      return logado() && confirmado() && meuEmailBase().matches('^.+dir@pp[.]sc[.]gov[.]br$');
+      return temPerfil('dir');
     }
     function isCpen() {
-      return logado() && confirmado() && meuEmail().matches('^.+cpen@pp[.]sc[.]gov[.]br$');
+      return temPerfil('cpen');
     }
     function isGestor() {           // Diretor ou CPEN
       return isDir() || isCpen();
@@ -89,9 +106,9 @@ service cloud.firestore {
       return isCRV() || isSR() || isGestor();
     }
 
-    // 'pr05dir@pp.sc.gov.br' → 'pr05@pp.sc.gov.br'
+    // Unidade do(a) Diretor(a)/CPEN, conforme a lista fechada ('pr05@pp.sc.gov.br')
     function unidadeDoGestor() {
-      return meuEmailBase().replace('(dir|cpen)@pp[.]sc[.]gov[.]br$', '@pp.sc.gov.br');
+      return perfilInst().get('unidade', '');
     }
     // 'sr03sr@pp.sc.gov.br' ou 'sr03@pp.sc.gov.br' → 'SR03'
     function srDoSuperintendente() {
@@ -110,15 +127,23 @@ service cloud.firestore {
     }
 
     // Gestor(a)/servidor(a) da unidade de origem do pedido, ou quem o criou
+    // (quem criou só enquanto ainda tiver acesso — cadastro suspenso não reenvia)
     function daOrigem(d) {
       return (isGestor() && unidadeDoGestor() == d.emailUnidadeOrigem)
           || (servidorAprovado() && unidadeDoServidor() == d.emailUnidadeOrigem)
-          || meuEmail() == d.emailCriador.lower();
+          || (membro() && meuEmail() == d.emailCriador.lower());
     }
 
     // Qualquer pessoa com acesso liberado ao sistema
     function membro() {
       return isInstitucional() || servidorAprovado();
+    }
+
+    // ── Lista fechada de Diretor(a)/CPEN ────────────────────────────
+    // Gravada só pela conta de serviço (tarefa contas-institucionais).
+    match /perfis_institucionais/{email} {
+      allow get: if logado() && email == meuEmailBase();   // cada um vê só o próprio
+      allow list, write: if false;
     }
 
     // ── Unidades (diretores, contatos, endereços) ───────────────────
@@ -208,28 +233,151 @@ service cloud.firestore {
     // ETAPA INTERMEDIÁRIA: leitura ainda aberta a todos os membros porque o
     // Painel busca a coleção inteira. Na Fase 1 as buscas passam a filtrar
     // pelos envolvidos e esta leitura será restringida.
+    //
+    // ATENÇÃO: as permissões de "update" abaixo se SOMAM (basta uma liberar).
+    // Por isso cada uma limita exatamente os campos que pode mudar, e nenhuma
+    // deixa alterar a linha de assinatura de outra pessoa.
+    //
+    // Assinaturas (lista "assinantes", até 12 linhas — as regras não têm laço,
+    // então cada posição é conferida uma a uma). A hora oficial de cada ação fica
+    // em acoesEm.a<posição> e tem de ser a hora do servidor (request.time).
+
+    // A linha é minha? (Superintendente: sr0X@ e sr0Xsr@ são a mesma pessoa;
+    // login alternativo de Diretor vale como o principal)
+    // (o perfil institucional já é exigido na própria regra de assinar)
+    function souAssinante(e) {
+      return canonico(e.lower()) == canonico(meuEmail());
+    }
+    // Minha linha passou de "pendente" para "assinado"/"negado", com a hora do servidor
+    function minhaAcaoValida(a0, a1, i) {
+      return souAssinante(a0.email)
+        && a0.status == 'pendente'
+        && a1.diff(a0).affectedKeys().hasOnly(['status', 'dataAcao', 'motivo'])
+        && (a1.status == 'assinado'
+            || (a1.status == 'negado' && a1.get('motivo', null) is string && a1.motivo.size() > 0))
+        && a1.get('dataAcao', null) is int
+        && request.resource.data.get('acoesEm', {}).get('a' + string(i), null) == request.time;
+    }
+    function linhaAssinOk(antes, depois, i) {
+      return i >= antes.size() || antes[i] == depois[i] || minhaAcaoValida(antes[i], depois[i], i);
+    }
+    function assinaturasOk(antes, depois) {
+      return antes.size() == depois.size() && antes.size() <= 12
+        && linhaAssinOk(antes, depois, 0) && linhaAssinOk(antes, depois, 1) && linhaAssinOk(antes, depois, 2)
+        && linhaAssinOk(antes, depois, 3) && linhaAssinOk(antes, depois, 4) && linhaAssinOk(antes, depois, 5)
+        && linhaAssinOk(antes, depois, 6) && linhaAssinOk(antes, depois, 7) && linhaAssinOk(antes, depois, 8)
+        && linhaAssinOk(antes, depois, 9) && linhaAssinOk(antes, depois, 10) && linhaAssinOk(antes, depois, 11);
+    }
+    // acoesEm: só podem mudar as chaves das linhas que mudaram (nada se apaga)
+    function chaveAcao(antes, depois, i) {
+      return (i < antes.size() && antes[i] != depois[i]) ? 'a' + string(i) : '-';
+    }
+    function acoesEmOk(antes, depois) {
+      return request.resource.data.get('acoesEm', {}).diff(resource.data.get('acoesEm', {})).affectedKeys()
+        .hasOnly([chaveAcao(antes, depois, 0), chaveAcao(antes, depois, 1), chaveAcao(antes, depois, 2),
+                  chaveAcao(antes, depois, 3), chaveAcao(antes, depois, 4), chaveAcao(antes, depois, 5),
+                  chaveAcao(antes, depois, 6), chaveAcao(antes, depois, 7), chaveAcao(antes, depois, 8),
+                  chaveAcao(antes, depois, 9), chaveAcao(antes, depois, 10), chaveAcao(antes, depois, 11)]);
+    }
+    // Cancelamento: as linhas pendentes viram "cancelado"; as demais não mudam
+    function linhaCancOk(antes, depois, i) {
+      return i >= antes.size() || antes[i] == depois[i]
+        || (antes[i].status == 'pendente' && depois[i].status == 'cancelado'
+            && depois[i].diff(antes[i]).affectedKeys().hasOnly(['status', 'dataAcao']));
+    }
+    function cancelamentoOk(antes, depois) {
+      return antes.size() == depois.size() && antes.size() <= 12
+        && linhaCancOk(antes, depois, 0) && linhaCancOk(antes, depois, 1) && linhaCancOk(antes, depois, 2)
+        && linhaCancOk(antes, depois, 3) && linhaCancOk(antes, depois, 4) && linhaCancOk(antes, depois, 5)
+        && linhaCancOk(antes, depois, 6) && linhaCancOk(antes, depois, 7) && linhaCancOk(antes, depois, 8)
+        && linhaCancOk(antes, depois, 9) && linhaCancOk(antes, depois, 10) && linhaCancOk(antes, depois, 11);
+    }
+    // Criação e reenvio: ninguém pode vir "assinado"
+    function linhaPendente(l, i) {
+      return i >= l.size() || (l[i].status == 'pendente' && l[i].get('dataAcao', null) == null);
+    }
+    function todosPendentes(l) {
+      return l.size() <= 12
+        && linhaPendente(l, 0) && linhaPendente(l, 1) && linhaPendente(l, 2)
+        && linhaPendente(l, 3) && linhaPendente(l, 4) && linhaPendente(l, 5)
+        && linhaPendente(l, 6) && linhaPendente(l, 7) && linhaPendente(l, 8)
+        && linhaPendente(l, 9) && linhaPendente(l, 10) && linhaPendente(l, 11);
+    }
+    // Reenvio: os MESMOS signatários, na mesma ordem (troca de signatário é proibida;
+    // para mudar quem assina, cancela-se o pedido e cria-se outro)
+    // (mesma pessoa na posição E de volta a "pendente", sem hora)
+    function linhaReenvioOk(antes, depois, i) {
+      return i >= antes.size()
+        || (depois[i].email == antes[i].email && depois[i].status == 'pendente' && depois[i].get('dataAcao', null) == null);
+    }
+    function reenvioOk(antes, depois) {
+      return antes.size() == depois.size() && antes.size() <= 12
+        && linhaReenvioOk(antes, depois, 0) && linhaReenvioOk(antes, depois, 1) && linhaReenvioOk(antes, depois, 2)
+        && linhaReenvioOk(antes, depois, 3) && linhaReenvioOk(antes, depois, 4) && linhaReenvioOk(antes, depois, 5)
+        && linhaReenvioOk(antes, depois, 6) && linhaReenvioOk(antes, depois, 7) && linhaReenvioOk(antes, depois, 8)
+        && linhaReenvioOk(antes, depois, 9) && linhaReenvioOk(antes, depois, 10) && linhaReenvioOk(antes, depois, 11);
+    }
+    // Envolvido no pedido (para as comunicações de entrada/saída)
+    function envolvido(d) {
+      return isCRV()
+        || (isSR() && srDoSuperintendente() in d.get('srs', []))
+        || (isGestor() && unidadeDoGestor() in d.get('unidades', []))
+        || (servidorAprovado() && unidadeDoServidor() in d.get('unidades', []));
+    }
+
     match /solicitacoes/{id} {
       allow read: if membro();
+
       allow create: if membro()
-        && request.resource.data.emailCriador == request.auth.token.email;
-      // Assinar / negar / cancelar: só estes campos mudam; o conteúdo do ofício
-      // e os dados de criação ficam congelados depois de criado.
-      allow update: if membro()
+        && request.resource.data.emailCriador == request.auth.token.email
+        && request.resource.data.statusGeral == 'em_andamento'
+        && request.resource.data.get('acoesEm', {}) == {}
+        && todosPendentes(request.resource.data.assinantes);
+
+      // (Em cada regra, as conferências baratas — quais campos mudam, situação do
+      //  pedido — vêm antes das de identidade: o Firebase avalia no máximo 1000
+      //  expressões por pedido, somando todas as regras tentadas.)
+
+      // ASSINAR / NEGAR: só a própria linha pendente, com a hora do servidor
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['assinantes', 'pendentesDe', 'atualizadoEm', 'acoesEm'])
+        && resource.data.statusGeral != 'cancelado'
+        && isInstitucional()
+        && assinaturasOk(resource.data.assinantes, request.resource.data.assinantes)
+        && acoesEmOk(resource.data.assinantes, request.resource.data.assinantes);
+
+      // CANCELAR: CRV ou Diretor/CPEN da unidade de origem (igual à tela);
+      // só as linhas pendentes mudam, e fica registrado quem cancelou
+      allow update: if request.resource.data.get('statusGeral', '') == 'cancelado'
+        && resource.data.statusGeral != 'cancelado'
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['assinantes','statusGeral','cancelamento','atualizadoEm','comunicacoes','pendentesDe','unidades','srs']);
+             .hasOnly(['assinantes', 'statusGeral', 'cancelamento', 'pendentesDe', 'atualizadoEm'])
+        && request.resource.data.cancelamento.por == request.auth.token.email
+        && (isCRV() || (isGestor() && unidadeDoGestor() == resource.data.emailUnidadeOrigem))
+        && cancelamentoOk(resource.data.assinantes, request.resource.data.assinantes);
+
+      // COMUNICAÇÕES de entrada/saída: só quem está envolvido no pedido
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comunicacoes'])
+        && envolvido(resource.data);
       // Retificação pela CRV (erro material, nome x IPEN, fundamentação): texto,
       // presos e resumo, sem refazer as assinaturas. O motivo e o texto anterior
       // ficam em /retificacoes, que só a CRV lê.
-      allow update: if isCRV()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['conteudo','presos','resumo','retificado','titulo','transf','estadoGerador']);
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['conteudo','presos','resumo','retificado','titulo','transf','estadoGerador'])
+        && isCRV();
       // Editar pelo Gerador e reenviar para assinatura (unidade de origem, quem criou ou CRV):
       // muda o texto e todas as assinaturas voltam a pendente (a versão anterior não é guardada).
-      allow update: if (isCRV() || daOrigem(resource.data))
+      // Os signatários NÃO podem ser trocados; as horas das ações (acoesEm) são zeradas.
+      allow update: if request.resource.data.get('statusGeral', '') == 'em_andamento'
+        && resource.data.statusGeral != 'cancelado'
+        && request.resource.data.get('acoesEm', {}) == {}
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['assinantes','statusGeral','atualizadoEm','pendentesDe','unidades','srs',
                        'conteudo','presos','resumo','versao','reenviadoEm',
-                       'titulo','transf','estadoGerador','correcao']);
+                       'titulo','transf','estadoGerador','correcao','acoesEm'])
+        && request.resource.data.correcao.porEmail == request.auth.token.email
+        && reenvioOk(resource.data.assinantes, request.resource.data.assinantes)
+        && (isCRV() || daOrigem(resource.data));
       allow delete: if isCRV();
     }
 

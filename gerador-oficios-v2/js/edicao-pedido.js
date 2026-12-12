@@ -72,7 +72,7 @@ async function _iniciarEdicaoPedido() {
   _bannerEdicao(modo === 'crv'
     ? '✏️ <strong>Retificação pela CRV</strong> — ' + _esc(d.titulo || '') + '. Ajuste o formulário (ou use ✏ Editar no texto) e clique em <strong>💾 Salvar retificação</strong>. As assinaturas são mantidas.'
     : '✏️ <strong>Editando pedido</strong> — ' + _esc(d.titulo || '') + '. Ajuste o formulário (ou use ✏ Editar no texto) e clique em <strong>🔄 Atualizar pedido</strong>. '
-      + '<strong>Todas as assinaturas serão solicitadas novamente.</strong>'
+      + '<strong>Todas as assinaturas serão solicitadas novamente.</strong> Os signatários não podem ser trocados (para isso, cancele o pedido e crie um novo).'
       + (st === 'concluido' ? '<br>⚠️ Se o pedido já foi cadastrado no i-PEN ou deliberado pela CRV, não o altere.' : ''));
 }
 
@@ -104,8 +104,11 @@ async function salvarEdicaoPedido() {
   if (!s.ori || s.ori.em !== ed.doc.emailUnidadeOrigem) {
     _toast('A unidade de origem não pode ser alterada na edição.'); return;
   }
-  if (ed.modo === 'crv' && !_mesmosAssinantes(_assModalData.assinantes, ed.doc.assinantes)) {
-    _toast('A alteração muda quem assina — use a edição com novas assinaturas.'); return;
+  if (!_mesmosAssinantes(_assModalData.assinantes, ed.doc.assinantes)) {
+    _toast(ed.modo === 'crv'
+      ? 'A alteração muda quem assina — a retificação não pode trocar os signatários.'
+      : 'Os signatários não podem ser alterados no reenvio. Para mudar quem assina (ex.: unidade de destino), cancele este pedido no Painel e crie um novo.');
+    return;
   }
   if (!window._v2AtualizarSolicitacao) { _toast('Faça login no Portal para salvar.'); return; }
 

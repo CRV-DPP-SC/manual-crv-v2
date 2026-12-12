@@ -6,9 +6,10 @@ import { initializeApp }        from "https://www.gstatic.com/firebasejs/10.11.0
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, sendPasswordResetEmail }
                                  from "https://www.gstatic.com/firebasejs/10.11.0/firebase-auth.js";
 import { getFirestore, collection, doc, addDoc, getDoc, getDocs,
-         updateDoc, deleteDoc, orderBy, query, where, serverTimestamp, onSnapshot }
+         updateDoc, deleteDoc, orderBy, query, where, serverTimestamp, onSnapshot, runTransaction }
                                  from "https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore.js";
-import { FIREBASE_CONFIG, EMAILS_CRV, escHtml, srDoSuperintendente, mesmoUsuario, emailCanonico, pendentesDe, indiceSolicitacao } from "./config-crv.js?v=7";
+import { FIREBASE_CONFIG, EMAILS_CRV, escHtml, srDoSuperintendente, mesmoUsuario, emailCanonico, pendentesDe, indiceSolicitacao,
+         marcarMinhaAcao, dataDaAcao, limparHtmlOficio } from "./config-crv.js?v=8";
 import { garantirEquipe } from "./equipe-crv.js?v=2";
 import { PERFIS_AVISO, avisoNoMeuHistorico, avisoParaMim, descreverPublico, textoAvisoHtml,
          formatarDataAviso, listarAvisos, meusAvisosLidos, listarLeituras, contarLeituras,
@@ -1333,13 +1334,7 @@ window.bulkAssinar = async function() {
   let ok = 0, err = 0;
   for (const id of ids) {
     try {
-      const ref  = doc(db, 'solicitacoes', id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) { err++; continue; }
-      const assinantes = (snap.data().assinantes || []).map(a =>
-        mesmoUsuario(a.email, usuarioAtual.email) ? { ...a, status: 'assinado', dataAcao: new Date().toISOString() } : a
-      );
-      await updateDoc(ref, { assinantes, pendentesDe: pendentesDe(assinantes), atualizadoEm: serverTimestamp() });
+      await _registrarAcao(id, 'assinado');
       ok++;
     } catch { err++; }
   }
@@ -1562,7 +1557,7 @@ function renderizarLista(el, lista, tipo) {
           <span class="p-card-resumo-txt">${escHtml(s.resumo)}</span>
         </div>` : ''}
         <div class="p-assinantes">
-          ${(s.assinantes || []).map(a => `
+          ${(s.assinantes || []).map((a, i) => `
             <div class="p-assinante">
               <span class="p-assinante-status">${
                 a.status === 'assinado'  ? '✅' :
@@ -1571,7 +1566,7 @@ function renderizarLista(el, lista, tipo) {
               }</span>
               <span class="p-assinante-nome">${escHtml(a.nome || a.email)}${a.emExercicio ? ` <span style="color:var(--txt-3);font-weight:400;">— ${escHtml(a.cargo || 'e.e.')}${a.unidade ? ' · ' + escHtml(a.unidade) : ''}</span>` : ''}</span>
               ${a.status === 'negado' && _motivoNeg(a) ? `<span class="p-assinante-motivo">— ${escHtml(_motivoNeg(a))}</span>` : ''}
-              ${a.dataAcao ? `<span class="p-assinante-data">${new Date(a.dataAcao).toLocaleDateString('pt-BR')}</span>` : ''}
+              ${dataDaAcao(s, a, i) ? `<span class="p-assinante-data">${dataDaAcao(s, a, i).toLocaleDateString('pt-BR')}</span>` : ''}
             </div>`).join('')}
         </div>
         ${cancelInfo ? `
@@ -1669,7 +1664,7 @@ window.assinarOficio = async function (id) {
     const confId    = document.getElementById('p-conf-ass-id');
     if (!modalConf || !confCorpo || !confId) {
       /* fallback sem modal */
-      await _executarAssinatura(ref, snap);
+      await _executarAssinatura(id);
       return;
     }
 
@@ -1694,13 +1689,26 @@ window.assinarOficio = async function (id) {
   }
 };
 
-async function _executarAssinatura(ref, snap) {
-  const assinantes = (snap.data().assinantes || []).map(a =>
-    mesmoUsuario(a.email, usuarioAtual.email)
-      ? { ...a, status: 'assinado', dataAcao: new Date().toISOString() }
-      : a
-  );
-  await updateDoc(ref, { assinantes, pendentesDe: pendentesDe(assinantes), atualizadoEm: serverTimestamp() });
+// Assinar ou negar numa TRANSAÇÃO: se duas pessoas agirem ao mesmo tempo, o banco
+// refaz uma delas sobre a versão já atualizada (nenhuma assinatura se perde).
+// Só as linhas pendentes da própria pessoa mudam; a hora é a do servidor (acoesEm).
+async function _registrarAcao(id, status, motivo) {
+  const ref = doc(db, 'solicitacoes', id);
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Documento não encontrado.');
+    const s = snap.data();
+    if (s.statusGeral === 'cancelado') throw new Error('Esta solicitação foi cancelada.');
+    const { assinantes, posicoes } = marcarMinhaAcao(s.assinantes, usuarioAtual.email, status, motivo);
+    if (!posicoes.length) throw new Error('Não há assinatura pendente sua neste documento.');
+    const upd = { assinantes, pendentesDe: pendentesDe(assinantes, s.statusGeral), atualizadoEm: serverTimestamp() };
+    posicoes.forEach(i => { upd['acoesEm.a' + i] = serverTimestamp(); });
+    tx.update(ref, upd);
+  });
+}
+
+async function _executarAssinatura(id) {
+  await _registrarAcao(id, 'assinado');
   showToastPainel('Documento assinado com sucesso.');
   carregarAba('pendentes');
 }
@@ -1709,10 +1717,7 @@ window.confirmarAssinatura = async function () {
   const id = document.getElementById('p-conf-ass-id').value;
   fecharModalConfirmarAss();
   try {
-    const ref  = doc(db, 'solicitacoes', id);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return;
-    await _executarAssinatura(ref, snap);
+    await _executarAssinatura(id);
   } catch (e) {
     showToastPainel('Erro ao assinar: ' + e.message);
   }
@@ -1743,14 +1748,7 @@ window.confirmarNegar = async function () {
   }
   erroEl.style.display = 'none';
   try {
-    const ref  = doc(db, 'solicitacoes', id);
-    const snap = await getDoc(ref);
-    const assinantes = (snap.data().assinantes || []).map(a =>
-      mesmoUsuario(a.email, usuarioAtual.email)
-        ? { ...a, status: 'negado', motivo, dataAcao: new Date().toISOString() }
-        : a
-    );
-    await updateDoc(ref, { assinantes, pendentesDe: pendentesDe(assinantes), atualizadoEm: serverTimestamp() });
+    await _registrarAcao(id, 'negado', motivo);
     fecharModalNegar();
     showToastPainel('Negativa registrada.');
     carregarAba('pendentes');
@@ -2109,9 +2107,10 @@ window.verDetalheOficio = async function (id) {
   /* Base URL para carregar brasao.png e oficio.css do gerador */
   const geradorBase = window.location.href.replace(/\/[^/]*(\?.*)?$/, '/') + 'gerador-oficios-v2/';
 
-  const assinantesHtml = (s.assinantes || []).map(a => {
+  const assinantesHtml = (s.assinantes || []).map((a, i) => {
     const icone = a.status === 'assinado' ? '✅' : a.status === 'negado' ? '❌' : a.status === 'cancelado' ? '🚫' : '⏳';
-    const dtStr = a.dataAcao ? new Date(a.dataAcao).toLocaleDateString('pt-BR') + ' às ' + new Date(a.dataAcao).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : null;
+    const dt    = dataDaAcao(s, a, i);
+    const dtStr = dt ? dt.toLocaleDateString('pt-BR') + ' às ' + dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : null;
     return `
       <div style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;background:var(--bg);border-radius:6px;">
         <span style="font-size:1rem;flex-shrink:0;margin-top:1px;">${icone}</span>
@@ -2150,7 +2149,7 @@ window.verDetalheOficio = async function (id) {
 
   el.innerHTML = barraCRV + `
     <div style="border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;margin-bottom:16px;">
-      <iframe id="p-oficio-iframe" style="width:100%;border:none;min-height:500px;display:block;"></iframe>
+      <iframe id="p-oficio-iframe" sandbox="allow-same-origin" style="width:100%;border:none;min-height:500px;display:block;"></iframe>
     </div>
     <div id="p-ret-campos"></div>
     ${cancelHtml}
@@ -2175,7 +2174,7 @@ window.verDetalheOficio = async function (id) {
       body { margin: 0; padding: 0; background: #fff; }
       #oficio { box-shadow: none !important; border: none !important; min-height: auto !important; margin: 0; }
     </style>
-  </head><body>${s.conteudo || '<p style="font-size:.875rem;color:#aaa;padding:20px;">Conteúdo não disponível.</p>'}</body></html>`);
+  </head><body>${limparHtmlOficio(s.conteudo) || '<p style="font-size:.875rem;color:#aaa;padding:20px;">Conteúdo não disponível.</p>'}</body></html>`);
   iDoc.close();
 
   iframe.onload = function () {
@@ -2326,14 +2325,14 @@ window.salvarRetificacao = async function () {
   const iDoc = _retIframeDoc();
   const corpo = iDoc.body.cloneNode(true);
   corpo.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
-  const conteudo = corpo.innerHTML.trim();
+  const conteudo = limparHtmlOficio(corpo.innerHTML.trim()).trim();
   const presos = (s.presos || []).map((p, i) => ({
     nome: (document.getElementById('ret-pn-' + i)?.value || '').trim(),
     ipen: (document.getElementById('ret-pi-' + i)?.value || '').trim(),
   }));
   const resumo = (document.getElementById('ret-resumo').value || '').trim();
 
-  const mudou = conteudo !== (s.conteudo || '').trim()
+  const mudou = conteudo !== limparHtmlOficio(s.conteudo).trim()
     || JSON.stringify(presos) !== JSON.stringify((s.presos || []).map(p => ({ nome: p.nome || '', ipen: p.ipen || '' })))
     || resumo !== (s.resumo || '').trim();
   if (!mudou) { showToastPainel('Nenhuma alteração para salvar.'); return; }
@@ -2447,7 +2446,7 @@ window.verTextoAnteriorRet = function (i) {
     <base href="${base}"><link rel="stylesheet" href="css/oficio.css">
     <style>body{margin:0;background:#fff}.ret-aviso{font-family:Arial,sans-serif;font-size:12px;background:#fef3c7;border-bottom:1px solid #f59e0b;padding:10px 16px;color:#92400e}</style>
     </head><body><div class="ret-aviso"><strong>Versão anterior à retificação</strong> — ${escHtml(r.justificativa || '')}${presos ? '<br>Presos: ' + presos : ''}${r.antes?.resumo ? '<br>Resumo: ' + escHtml(r.antes.resumo) : ''}</div>
-    ${r.antes?.conteudo || ''}</body></html>`);
+    ${limparHtmlOficio(r.antes?.conteudo)}</body></html>`);
   w.document.close();
 };
 
@@ -2588,15 +2587,16 @@ window.gerarPDFValidado = async function (id) {
       ? s.criadoEm.toDate().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })
       : new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
 
-    const datas = assinantes.filter(a => a.dataAcao).map(a => new Date(a.dataAcao)).sort((a, b) => b - a);
+    const datas = assinantes.map((a, i) => dataDaAcao(s, a, i)).filter(Boolean).sort((a, b) => b - a);
 
-    const assRows = assinantes.map(a => {
+    const assRows = assinantes.map((a, i) => {
       const [icone, cor] = a.status === 'assinado' ? ['✅ Assinado', '#15803d']
                          : a.status === 'negado'   ? ['❌ Negado',   '#dc2626']
                          :                           ['⏳ Pendente', '#92400e'];
-      const dtStr = a.dataAcao
-        ? new Date(a.dataAcao).toLocaleDateString('pt-BR') + ' às ' +
-          new Date(a.dataAcao).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      const dt    = dataDaAcao(s, a, i);
+      const dtStr = dt
+        ? dt.toLocaleDateString('pt-BR') + ' às ' +
+          dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
         : 'Aguardando';
       return `<tr style="border-bottom:0.3pt solid #e2e8f0;">
         <td style="padding:6pt 8pt;font-size:8.5pt;font-weight:700;color:${cor};white-space:nowrap;vertical-align:top;">${icone}</td>
@@ -2620,7 +2620,8 @@ window.gerarPDFValidado = async function (id) {
 
     // Extrai thead e tfoot do conteúdo salvo para reutilizar na página de tramitação
     const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = s.conteudo || '';
+    const conteudoLimpo = limparHtmlOficio(s.conteudo);
+    tempDiv.innerHTML = conteudoLimpo;
     const theadEl = tempDiv.querySelector('.ofc-table thead');
     const tfootEl = tempDiv.querySelector('.ofc-table tfoot');
     const theadHtml = theadEl ? theadEl.outerHTML : '<thead><tr><td class="ofc-hcell"></td></tr></thead>';
@@ -2675,7 +2676,7 @@ window.gerarPDFValidado = async function (id) {
   </style>
 </head>
 <body>
-${s.conteudo || ''}
+${conteudoLimpo}
 <!-- Comprovantes das Assinaturas — sempre em folha separada -->
 <table class="stamp-table" style="page-break-before:always;break-before:page;">
   ${theadHtml}
@@ -3595,7 +3596,7 @@ window.criarSolicitacaoAssinatura = async function ({ titulo, conteudo, unidadeO
   const unidade = UNIDADES.find(u => u.email === unidadeOrigem) || {};
   const dados = {
     titulo,
-    conteudo,
+    conteudo:           limparHtmlOficio(conteudo),
     resumo:             resumo || '',
     presos:             (presos || []).map(p => ({ nome: p.nome || '', ipen: p.ipen || '' })),
     emailUnidadeOrigem: unidadeOrigem,

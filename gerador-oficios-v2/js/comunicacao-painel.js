@@ -80,7 +80,7 @@
     var salvo = (sol.comunicacoes || {})[chave];
     if (salvo && salvo.htmls && salvo.htmls.length) {
       _cpRestaurarCampos(salvo);
-      CJ.ofHtmls = salvo.htmls.slice(); CJ.paginaAtual = 0;
+      CJ.ofHtmls = salvo.htmls.map(_cpLimpar); CJ.paginaAtual = 0;
       _renderizarCJPreview();
       _toast('Comunicação salva carregada. Você pode editar ou baixar o PDF.');
     } else {
@@ -88,6 +88,17 @@
       if (mot && !mot.value && t.motivo) mot.value = t.motivo;
       _cpInfo();
     }
+  }
+
+  // HTML salvo no Firestore: limpo com o DOMPurify antes de exibir/imprimir
+  // (sem o DOMPurify, vira texto puro — nunca executa código)
+  function _cpLimpar(h) {
+    if (!h) return '';
+    if (!window.DOMPurify) return _esc(h);
+    return window.DOMPurify.sanitize(String(h), {
+      FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option'],
+      FORBID_ATTR: ['contenteditable'],
+    });
   }
 
   // Aviso no topo do formulário (de qual ofício veio)
@@ -184,7 +195,7 @@
   async function _cpGravar() {
     _cpCapturarEdicao();
     var f = _formAntes || (window.COM_PAINEL.sol.comunicacoes || {})[chave] || _cpCampos();
-    var dados = { campos: f.campos || {}, modoJuiz: f.modoJuiz || 'mesmo', selecionados: f.selecionados || [], htmls: CJ.ofHtmls.slice() };
+    var dados = { campos: f.campos || {}, modoJuiz: f.modoJuiz || 'mesmo', selecionados: f.selecionados || [], htmls: CJ.ofHtmls.map(_cpLimpar) };
     await window._v2SalvarComunicacao(id, chave, dados);
     var s = window.COM_PAINEL.sol; s.comunicacoes = s.comunicacoes || {}; s.comunicacoes[chave] = dados;
   }
@@ -198,7 +209,11 @@
     var tmp = document.createElement('div'); tmp.innerHTML = htmlOficio;
     var th = tmp.querySelector('.ofc-table thead'), tf = tmp.querySelector('.ofc-table tfoot');
     var a = window.COM_PAINEL.assinante, s = window.COM_PAINEL.sol, un = window.COM_PAINEL.unidade;
-    var dt = a && a.dataAcao ? new Date(a.dataAcao) : null;
+    // hora oficial (servidor) em acoesEm.a<posição>; pedidos antigos usam dataAcao
+    var pos = a ? (s.assinantes || []).indexOf(a) : -1;
+    var tsSrv = pos >= 0 && s.acoesEm ? s.acoesEm['a' + pos] : null;
+    var dt = tsSrv && typeof tsSrv.toDate === 'function' ? tsSrv.toDate()
+           : (a && a.dataAcao ? new Date(a.dataAcao) : null);
     var dtStr = dt ? dt.toLocaleDateString('pt-BR') + ' às ' + dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
     var linha = a && a.status === 'assinado'
       ? '<tr><td style="padding:6pt 8pt;font-size:8.5pt;font-weight:700;color:#15803d;white-space:nowrap;vertical-align:top;">✅ Assinado</td>'
@@ -219,7 +234,7 @@
   }
   window._cpPDF = async function () {
     try { await _cpGravar(); } catch (e) { _toast('Aviso: não foi possível salvar (' + (e.message || e) + '). O PDF sai mesmo assim.'); }
-    var html = CJ.ofHtmls[CJ.paginaAtual] || '';
+    var html = _cpLimpar(CJ.ofHtmls[CJ.paginaAtual] || '');
     var base = location.href.replace(/[^/]*(\?.*)?$/, '');
     var janela = window.open('', '_blank');
     if (!janela) { _toast('Permita pop-ups para gerar o PDF.'); return; }

@@ -108,6 +108,43 @@ export function ehCRV(email) {
   return EMAILS_CRV.includes((email || '').toLowerCase());
 }
 
+// ── Assinar / negar ──
+// Marca como 'assinado' ou 'negado' as linhas PENDENTES da própria pessoa.
+// A hora oficial vai no campo acoesEm.a<posição> como hora do servidor
+// (serverTimestamp) — as regras do Firestore exigem isso e recusam qualquer
+// mudança na linha de outra pessoa. dataAcao fica só por compatibilidade.
+// Devolve { assinantes, posicoes } (posicoes = linhas alteradas).
+export function marcarMinhaAcao(assinantes, meuEmail, status, motivo) {
+  const posicoes = [];
+  const lista = (assinantes || []).map((a, i) => {
+    if (!mesmoUsuario(a.email, meuEmail) || a.status !== 'pendente') return a;
+    posicoes.push(i);
+    return { ...a, status, dataAcao: Date.now(), motivo: status === 'negado' ? motivo : (a.motivo ?? null) };
+  });
+  return { assinantes: lista, posicoes };
+}
+/** Data/hora da ação do assinante da posição i: hora do servidor (acoesEm) ou, em pedidos antigos, dataAcao */
+export function dataDaAcao(s, a, i) {
+  const t = s?.acoesEm?.['a' + i];
+  if (t && typeof t.toDate === 'function') return t.toDate();
+  return a?.dataAcao ? new Date(a.dataAcao) : null;
+}
+
+// ── Conteúdo dos ofícios (HTML salvo no Firestore) ──
+// Limpo com o DOMPurify (js/vendor/purify-3.5.1.min.js, carregado pela página)
+// antes de exibir, imprimir ou salvar: remove scripts, eventos (onerror=…),
+// links "javascript:" e afins, mantendo texto, tabelas, imagens e formatação.
+// Sem o DOMPurify carregado, o conteúdo é mostrado como texto puro (nunca executa).
+export function limparHtmlOficio(html) {
+  const P = globalThis.DOMPurify;
+  if (!html) return '';
+  if (!P || typeof P.sanitize !== 'function') return escHtml(html);
+  return P.sanitize(String(html), {
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option'],
+    FORBID_ATTR: ['contenteditable'],
+  });
+}
+
 // Escapa texto antes de inserir em innerHTML
 export function escHtml(str) {
   return String(str ?? '')
