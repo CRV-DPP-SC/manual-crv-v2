@@ -77,7 +77,9 @@ function blocoAss(s) {
     var so = SR[o.sr];
     lista.push(_ou('sro', o.sr.toLowerCase() + '@pp.sc.gov.br', {n: so ? so.s : '', cg: 'Superintendente Regional', un: so ? so.nome : ''}));
   }
-  if (s.srd && d) {
+  /* Mesma SR na origem e no destino: o Superintendente assina uma vez só
+     (igual à lista de assinaturas do Painel — app.js / substituto.js) */
+  if (s.srd && d && !(s.sro && o && o.sr === d.sr)) {
     var sd = SR[d.sr];
     lista.push(_ou('srd', d.sr.toLowerCase() + '@pp.sc.gov.br', {n: sd ? sd.s : '', cg: 'Superintendente Regional', un: sd ? sd.nome : ''}));
   }
@@ -193,6 +195,7 @@ function montarOficio(s) {
       + '<tbody>' + linhas + '</tbody>'
     + '</table>'
     + anexos
+    + (typeof MandadoAnexo !== 'undefined' ? MandadoAnexo.htmlDocumento(s) : '')   /* só no navegador; não vai ao Painel */
     + '</div>';
 }
 

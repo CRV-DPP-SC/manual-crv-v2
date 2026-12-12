@@ -462,7 +462,8 @@ var FormularioCtrl = (function() {
     }
     else if (mod === 'mandado') {
       html += _campo('juizo', 'Juízo expedidor do Mandado de Prisão', 'text', s.juizo, 'Ex.: 2ª Vara Criminal da Comarca de Blumenau', true);
-      ok = !!s.juizo;
+      if (typeof MandadoAnexo !== 'undefined') html += MandadoAnexo.htmlCampo();
+      ok = !!s.juizo && !(typeof MandadoAnexo !== 'undefined' && MandadoAnexo.faltando(s));
     }
     else if (mod === 'pernoite') {
       html += _textarea('razPernoite', 'Razão do pernoite', s.razPernoite, 'Ex.: Audiência judicial na comarca de destino', true);
@@ -573,10 +574,14 @@ var FormularioCtrl = (function() {
 
   /* ── Seção: Assinaturas ── */
   function _secaoAssinaturas(s) {
+    /* Origem e destino na mesma regional: um Superintendente só (uma caixa) */
+    var mesmaSR = !!(s.ori && s.des && s.ori.sr && s.ori.sr === s.des.sr);
     var html = '<div class="campo-hint">Diretor(a) de Origem e Diretor(a) de Destino: sempre incluídos automaticamente.</div>'
       + '<div class="check-group">'
-      + _check('sro', 'Superintendente Regional de Origem',     s.sro)
-      + _check('srd', 'Superintendente Regional de Destino',    s.srd)
+      + (mesmaSR
+          ? _check('srMesma', 'Superintendente Regional — ' + _esc(s.ori.sr) + ' (origem e destino na mesma regional)', s.sro || s.srd)
+          : _check('sro', 'Superintendente Regional de Origem',     s.sro)
+            + _check('srd', 'Superintendente Regional de Destino',    s.srd))
       + '</div>';
     return _secao('assinaturas', 'Assinaturas', html, '✓', false);
   }
@@ -701,6 +706,8 @@ var FormularioCtrl = (function() {
     /* Checkboxes */
     document.querySelectorAll('#form-area input[type=checkbox][data-field]').forEach(function(cb) {
       cb.addEventListener('change', function() {
+        /* Mesma regional: a caixa única vale pelo Superintendente (fica como "origem") */
+        if (this.dataset.field === 'srMesma') { Estado.setMany({ sro: this.checked, srd: false }); return; }
         Estado.set(this.dataset.field, this.checked);
       });
     });

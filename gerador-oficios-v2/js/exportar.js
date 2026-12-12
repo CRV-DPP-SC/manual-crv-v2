@@ -89,6 +89,16 @@ function getCSS() {
     /* Células de dados no anexo — escopo específico para não afetar ofc-table */
     '.anexo-tabela th,.anexo-tabela td{padding:5pt 7pt;border:0.5pt solid #aab;font-size:9.5pt;font-family:Arial,sans-serif}',
     '.anexo-tabela th{background:#0d2b55;color:#fff;font-size:9.5pt}',
+    /* Mandado de Prisão anexado: cada página sozinha numa folha, sem cabeçalho/rodapé,
+       com margem menor (página nomeada "mandado") */
+    '@page mandado{size:A4;margin:0.8cm}',
+    '.mand-pagina{page:mandado;break-before:page;page-break-before:always;text-align:center}',
+    '.mand-img{display:block;margin:0 auto;max-width:100%;max-height:27.5cm;width:auto;height:auto}',
+    /* Imagem/página horizontal: folha A4 deitada, ocupando a página */
+    '@page mandadoh{size:A4 landscape;margin:0.8cm}',
+    '.mand-paisagem{page:mandadoh}',
+    '@media print{#oficio{max-width:none!important}}',   /* folha deitada é mais larga que 21cm */
+    '.mand-paisagem .mand-img{max-height:19cm}',
   ].join('');
 }
 
@@ -160,7 +170,9 @@ function baixarDoc() {
   var el = document.getElementById('oficio-preview');
   if (!el || !el.innerHTML.trim()) { _toast('Gere o ofício antes de baixar.'); return; }
   var css  = getCSS();
-  var html = el.innerHTML;
+  /* O Word não mostra as imagens do mandado embutidas — no .doc ele fica de fora (use o PDF) */
+  var html = typeof _semAnexoMandado === 'function' ? _semAnexoMandado(el.innerHTML) : el.innerHTML;
+  if (html !== el.innerHTML) _toast('O mandado anexado entra só no PDF, não no .doc.');
   var blob = new Blob(
     ['﻿', '<html><head><meta charset="UTF-8"><style>' + css + '</style></head><body>' + _wrapParaExport(html) + '</body></html>'],
     { type: 'application/msword' }
@@ -177,6 +189,7 @@ function baixarDoc() {
 function baixarPDF() {
   var el = document.getElementById('oficio-preview');
   if (!el || !el.innerHTML.trim()) { _toast('Gere o ofício antes de baixar.'); return; }
+  if (typeof MandadoAnexo !== 'undefined' && MandadoAnexo.exigir(Estado.get())) return;   /* mandado obrigatório */
   var css = getCSS();
   var janela = window.open('', '_blank');
   if (!janela) { _toast('Permita pop-ups para gerar o PDF.'); return; }

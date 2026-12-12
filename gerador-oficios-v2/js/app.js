@@ -98,6 +98,8 @@ function _extrairAssinantes(s) {
 var _assModalData = null;
 
 async function abrirModalAssinaturas() {
+  /* Mandado de Comarca Diversa: o mandado anexado é obrigatório no pedido novo */
+  if (typeof MandadoAnexo !== 'undefined' && MandadoAnexo.exigir(Estado.get())) return;
   /* Aguarda Firebase resolver auth state (instantâneo se já resolvido, máx 5s) */
   if (window._v2AuthPending && window._v2AuthReady) {
     await Promise.race([
@@ -190,6 +192,8 @@ function fecharModalAssinaturas() {
 /* Dados do pedido a partir do formulário e do preview (criação e edição) */
 function _dadosDoPedido(s) {
   var conteudo = (document.getElementById('oficio-preview') || {}).innerHTML || '';
+  /* O mandado anexado fica só no PDF de quem gerou — não vai para o Painel/banco */
+  if (typeof _semAnexoMandado === 'function') conteudo = _semAnexoMandado(conteudo);
 
   /* Extrai lista de presos do estado */
   var presos = [];
