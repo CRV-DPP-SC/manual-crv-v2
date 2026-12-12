@@ -3255,7 +3255,7 @@ function _renderMural() {
             ${a.ativo !== false && expirado ? '<span class="p-status p-status-cancelado">Expirado</span>' : ''}
           </div>
           <div style="font-size:.72rem;color:var(--txt-3);">
-            ${formatarDataAviso(a.criadoEm)} · por ${escHtml(nomeAutorAviso(a.criadoPorNome, a.criadoPor))}
+            ${formatarDataAviso(a.criadoEm)} · publicado pela CRV/DPP
             ${a.editadoEm ? ' · editado em ' + formatarDataAviso(a.editadoEm) : ''}
             ${ehCRV ? ' · Para: ' + escHtml(descreverPublico(a.publico, UNIDADES, SR_INFO)) : ''}
           </div>
