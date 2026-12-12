@@ -10,7 +10,7 @@ import { getApps, getApp, initializeApp } from "https://www.gstatic.com/firebase
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-auth.js";
 import { FIREBASE_CONFIG, escHtml } from "./config-crv.js";
 import { avisoParaMim, ouvirAvisosAtivos, meusAvisosLidos, confirmarLeitura,
-         textoAvisoHtml, formatarDataAviso, anexosHtml, expiraEmMs, nomeAutorAviso } from "./avisos.js?v=3";
+         textoAvisoHtml, formatarDataAviso, anexosHtml, expiraEmMs, nomeAutorAviso } from "./avisos.js?v=4";
 
 const auth = getAuth(getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG));
 

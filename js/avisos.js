@@ -69,9 +69,16 @@ export function descreverPublico(p, UNIDADES, SR_INFO) {
   return `${onde} · ${quem}`;
 }
 
-/** Texto do aviso escapado, preservando quebras de linha */
+/** Texto do aviso escapado, preservando quebras de linha.
+ *  Formatação: [b]negrito[/b], [i]itálico[/i], [u]sublinhado[/u] (botões do Mural).
+ *  O texto é escapado ANTES; só essas três marcações viram tags (sem HTML livre). */
+const _TAGS_AVISO = { b: 'strong', i: 'em', u: 'u' };
 export function textoAvisoHtml(t) {
-  return escHtml(t || '').replace(/\n/g, '<br>');
+  let h = escHtml(t || '');
+  for (let n = 0; n < 3; n++) {   // permite combinar (ex.: negrito + sublinhado)
+    h = h.replace(/\[(b|i|u)\]([\s\S]*?)\[\/\1\]/g, (_, k, x) => `<${_TAGS_AVISO[k]}>${x}</${_TAGS_AVISO[k]}>`);
+  }
+  return h.replace(/\[\/?(b|i|u)\]/g, '').replace(/\n/g, '<br>');   // marcação sem par (ex.: resumo cortado)
 }
 
 export function formatarDataAviso(ts) {

@@ -16,7 +16,7 @@ import { PERFIS_AVISO, avisoNoMeuHistorico, avisoParaMim, descreverPublico, text
          confirmarLeitura, publicarAviso, alterarArquivado, listarComentarios, contarComentarios,
          comentarAviso, excluirComentario, excluirAviso, enviarAnexoAviso, anexosHtml,
          editarAviso, avisoExpirado, expiraEmMs,
-         ANEXO_MAX_ARQUIVOS, ANEXO_MAX_MB, nomeCRV, nomeAutorAviso } from "./avisos.js?v=3";
+         ANEXO_MAX_ARQUIVOS, ANEXO_MAX_MB, nomeCRV, nomeAutorAviso } from "./avisos.js?v=4";
 
 // ── CONFIG FIREBASE ──
 const app  = initializeApp(FIREBASE_CONFIG);
@@ -3302,7 +3302,17 @@ function _htmlFormAviso(a) {
     <label style="font-size:.72rem;color:var(--txt-3);">Título</label>
     <input id="av-titulo" maxlength="120" style="${est}margin-bottom:10px;" placeholder="Ex.: Nova orientação para pedidos de pernoite" value="${escHtml(a?.titulo || '')}">
     <label style="font-size:.72rem;color:var(--txt-3);">Texto do aviso</label>
-    <textarea id="av-texto" rows="6" style="${est}margin-bottom:10px;resize:vertical;" placeholder="Escreva o aviso…">${escHtml(a?.texto || '')}</textarea>
+    <div style="display:flex;align-items:center;gap:4px;margin:2px 0 4px;">
+      <button type="button" class="p-btn p-btn-outline" style="min-width:34px;padding:4px 8px;font-weight:800;" title="Negrito (Ctrl+B) — selecione o trecho e clique" onmousedown="event.preventDefault()" onclick="formatarTextoAviso('b')">N</button>
+      <button type="button" class="p-btn p-btn-outline" style="min-width:34px;padding:4px 8px;font-style:italic;font-family:Georgia,serif;" title="Itálico (Ctrl+I) — selecione o trecho e clique" onmousedown="event.preventDefault()" onclick="formatarTextoAviso('i')">I</button>
+      <button type="button" class="p-btn p-btn-outline" style="min-width:34px;padding:4px 8px;text-decoration:underline;" title="Sublinhado (Ctrl+U) — selecione o trecho e clique" onmousedown="event.preventDefault()" onclick="formatarTextoAviso('u')">S</button>
+      <span style="font-size:.7rem;color:var(--txt-3);margin-left:6px;">Selecione o trecho e clique para grifar.</span>
+    </div>
+    <textarea id="av-texto" rows="6" style="${est}margin-bottom:6px;resize:vertical;" placeholder="Escreva o aviso…" oninput="previaTextoAviso()" onkeydown="atalhoTextoAviso(event)">${escHtml(a?.texto || '')}</textarea>
+    <div id="av-previa-box" style="display:${/\[(b|i|u)\]/.test(a?.texto || '') ? '' : 'none'};margin-bottom:10px;">
+      <div style="font-size:.7rem;color:var(--txt-3);margin-bottom:2px;">Como vai aparecer:</div>
+      <div id="av-previa" style="font-size:.84rem;line-height:1.6;color:var(--txt-2);border:1px dashed var(--border);border-radius:var(--radius);padding:8px 10px;max-height:180px;overflow-y:auto;">${textoAvisoHtml(a?.texto || '')}</div>
+    </div>
     ${anexosAtuais ? `<div style="font-size:.72rem;color:var(--txt-3);margin-bottom:4px;">Anexos atuais (desmarque para remover):</div>${anexosAtuais}` : ''}
     <label style="font-size:.72rem;color:var(--txt-3);">${a ? 'Adicionar anexos' : 'Anexos'} (opcional — até ${ANEXO_MAX_ARQUIVOS} arquivos de até ${ANEXO_MAX_MB} MB cada)</label>
     <input type="file" id="av-anexos" multiple style="${est}margin-bottom:10px;">
@@ -3344,6 +3354,48 @@ function _htmlFormAviso(a) {
     </div>
   </div>`;
 }
+
+// Botões N / I / S do texto do aviso: envolvem o trecho selecionado com [b] [i] [u].
+// Clicar de novo com o mesmo trecho selecionado remove a formatação.
+window.formatarTextoAviso = function (tag) {
+  const ta = document.getElementById('av-texto');
+  if (!ta) return;
+  const ini = ta.selectionStart, fim = ta.selectionEnd, v = ta.value;
+  const abre = `[${tag}]`, fecha = `[/${tag}]`;
+  const sel = v.slice(ini, fim);
+  let novo, selIni, selFim;
+  if (v.slice(ini - abre.length, ini) === abre && v.slice(fim, fim + fecha.length) === fecha) {
+    novo = v.slice(0, ini - abre.length) + sel + v.slice(fim + fecha.length);   // já formatado → remove
+    selIni = ini - abre.length; selFim = selIni + sel.length;
+  } else if (sel.startsWith(abre) && sel.endsWith(fecha) && sel.length >= abre.length + fecha.length) {
+    const dentro = sel.slice(abre.length, sel.length - fecha.length);
+    novo = v.slice(0, ini) + dentro + v.slice(fim);
+    selIni = ini; selFim = ini + dentro.length;
+  } else {
+    novo = v.slice(0, ini) + abre + sel + fecha + v.slice(fim);
+    selIni = ini + abre.length; selFim = selIni + sel.length;   // sem seleção: cursor entre as marcações
+  }
+  ta.value = novo;
+  ta.focus();
+  ta.setSelectionRange(selIni, selFim);
+  previaTextoAviso();
+};
+
+window.atalhoTextoAviso = function (ev) {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey) return;
+  const tag = { b: 'b', i: 'i', u: 'u' }[ev.key.toLowerCase()];
+  if (!tag) return;
+  ev.preventDefault();
+  formatarTextoAviso(tag);
+};
+
+window.previaTextoAviso = function () {
+  const t = document.getElementById('av-texto')?.value || '';
+  const box = document.getElementById('av-previa-box');
+  if (!box) return;
+  box.style.display = /\[(b|i|u)\]/.test(t) ? '' : 'none';
+  document.getElementById('av-previa').innerHTML = textoAvisoHtml(t);
+};
 
 window.alternarFormAviso = function () {
   // Com a edição aberta, "+ Novo aviso"/"Cancelar" fecha o formulário

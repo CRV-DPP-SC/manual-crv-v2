@@ -9,7 +9,7 @@ import { getFirestore, collection, doc, addDoc, getDoc, getDocs, setDoc,
   from "https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore.js";
 import { FIREBASE_CONFIG, EMAILS_CRV, RE_SUPERINTENDENTE, srDoSuperintendente, emailSuperintendente, emailCanonico, mesmoUsuario } from "./config-crv.js?v=8";
 import { garantirEquipe } from "./equipe-crv.js?v=2";
-import { nomeCRV } from "./avisos.js?v=3";
+import { nomeCRV } from "./avisos.js?v=4";
 import { definirContador } from "./badge-app.js";
 
 const _app  = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
