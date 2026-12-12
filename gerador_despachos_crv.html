@@ -221,6 +221,7 @@ html,body{height:100%;font-family:"Segoe UI",system-ui,sans-serif;background:var
           <div class="ri" data-v="48 horas" onclick="selPrazo('48 horas')"><div class="rd"><div class="rdi"></div></div><div class="rl">48 horas</div></div>
           <div class="ri" data-v="72 horas" onclick="selPrazo('72 horas')"><div class="rd"><div class="rdi"></div></div><div class="rl">72 horas</div></div>
           <div class="ri" data-v="__outro"  onclick="selPrazo('__outro')"><div class="rd"><div class="rdi"></div></div><div class="rl">Outro</div></div>
+          <div class="ri" data-v="__sem"    onclick="selPrazo('__sem')"><div class="rd"><div class="rdi"></div></div><div class="rl">Sem Prazo Determinado</div></div>
         </div>
         <input id="iPrazo" class="inp" type="text" placeholder="Ex.: 6 horas, 12 horas..." style="display:none" oninput="S.prazoCustom=this.value;render()">
       </div>
@@ -589,9 +590,25 @@ function gerar(){
   if(m==='I' && (!prz || !S.subEmerg)) return {badge:'✅ DEFERIDO',bc:'bdef',subtit:sub,txt:null};
   var pp=['Trata-se de pedido de transferência administrativa enquadrado no '+linc+', da Resolução Conjunta Interinstitucional n. 01/2026.',
           'Após análise da documentação encaminhada, a Central de Regulação de Vagas decide pela aprovação do pedido, por estar em conformidade com o referido dispositivo legal, estando atendidos os requisitos formais e materiais exigidos para a modalidade requerida.'];
-  if(m==='I'){
+  // Isolamento Necessário: texto próprio para cada motivo + vedação do art. 41 da LEP (não é falta disciplinar)
+  var ISOL={
+    isol_risco:['diante de risco à integridade física do(a) próprio(a) reeducando(a) ou de terceiros, conforme relatado pela Direção da unidade prisional de origem',
+                'sendo a transferência medida necessária para resguardar a integridade física do(a) reeducando(a) e das demais pessoas envolvidas'],
+    isol_ordem:['diante da necessidade de manutenção da ordem e da disciplina na unidade prisional de origem, conforme relatado pela respectiva Direção',
+                'sendo a transferência medida necessária para preservar a ordem, a disciplina e a segurança do estabelecimento penal'],
+    isol_apuracao:['diante da necessidade de apuração de fatos/ocorrências no âmbito da unidade prisional de origem, conforme relatado pela respectiva Direção',
+                   'sendo a transferência medida necessária para assegurar a regular apuração dos fatos, preservando-se a segurança dos envolvidos']
+  };
+  if(m==='I' && ISOL[S.subEmerg]){
+    var iso=ISOL[S.subEmerg];
+    pp=['Trata-se de pedido de transferência administrativa enquadrado no '+linc+', da Resolução Conjunta Interinstitucional n. 01/2026, na modalidade de isolamento necessário, '+iso[0]+'.',
+        'Após análise da documentação encaminhada, a Central de Regulação de Vagas decide pela aprovação do pedido, por estar em conformidade com o referido dispositivo legal, '+iso[1]+'.',
+        'Ressalta-se que a presente transferência possui natureza cautelar e administrativa e não decorre do cometimento, ainda que em tese, de falta disciplinar. Por essa razão, não poderá haver isolamento, suspensão e/ou restrição dos direitos previstos no art. 41 da Lei de Execução Penal.'];
+    if(S.subEmerg==='isol_apuracao') pp.push('Caso a apuração resulte na instauração de Procedimento Administrativo Disciplinar (PAD), eventuais medidas disciplinares deverão observar o procedimento próprio previsto na Lei de Execução Penal.');
+    if(prz!=='__sem') pp.push('Por se tratar de situação emergencial, a transferência deverá ser efetivada no prazo máximo de '+prz+', contados da ciência do presente despacho.');
+  } else if(m==='I'){
     pp.push(S.subEmerg==='disc_instaurado'?PAD_COM:PAD_SEM);
-    pp.push('Por se tratar de situação emergencial, a transferência deverá ser efetivada no prazo máximo de '+prz+', contados da ciência do presente despacho.');
+    if(prz!=='__sem') pp.push('Por se tratar de situação emergencial, a transferência deverá ser efetivada no prazo máximo de '+prz+', contados da ciência do presente despacho.');
   }
   pp.push(PCOM); pp.push(PHIG);
   return {badge:'✅ DEFERIDO',bc:'bdef',subtit:sub,txt:pp.join('\n\n')};
