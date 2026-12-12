@@ -13,13 +13,26 @@
       já confirmados e com senha aleatória que ninguém conhece. Cada
       Superintendente define a própria senha em "Esqueci minha senha"
       na tela de login do site (o link chega na própria caixa de e-mail).
+   5. Grava a LISTA FECHADA de Diretor(a)/CPEN (coleção perfis_institucionais):
+      uma entrada para cada conta de função das unidades cadastradas hoje
+      (xxxdir@ e xxxcpen@). As regras do Firestore só dão o perfil a quem está
+      nessa lista — um e-mail que apenas "termina em dir@" (ex.: valdir@) não ganha.
+      Entradas que já existem não são alteradas (nem reativadas).
 
-   Uso:  node contas-institucionais.js [--criar-sr] [--executar]
+   Confirmação de e-mail: a partir de 12/2026 NADA é confirmado automaticamente.
+   Só as contas informadas em --confirmar=a@pp.sc.gov.br,b@pp.sc.gov.br (campo
+   "confirmar" do workflow) — quem roda confere antes, no Console, quem criou cada uma.
+
+   Uso:  node contas-institucionais.js [--criar-sr] [--confirmar=e1,e2] [--executar]
    ============================================================ */
 const crypto = require('crypto');
 const { EXECUTAR, iniciar, cabecalho, rodape, rodar } = require('./comum');
 
 const CRIAR_SR = process.argv.includes('--criar-sr');
+const CONFIRMAR_PEDIDAS = new Set(
+  ((process.argv.find(a => a.startsWith('--confirmar=')) || '').split('=')[1] || '')
+    .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
+);
 
 // Logins alternativos de Diretor(a) (ALIAS_DIRETOR em js/config-crv.js): também são
 // esperados, confirmados e — com --criar-sr — criados se ainda não existirem.
@@ -82,8 +95,28 @@ rodar(async () => {
 
   console.log(`Contas institucionais legítimas encontradas: ${confirmar.length + jaConfirmadas.length} de ${esperadas.size} esperadas`);
   console.log(`  já confirmadas: ${jaConfirmadas.length}`);
-  console.log(`  a confirmar:    ${confirmar.length}`);
-  confirmar.forEach(u => console.log(`    • ${u.email.padEnd(32)} ${esperadas.get(u.email.toLowerCase())}  (criada ${fmt(u.metadata.creationTime)})`));
+  console.log(`  NÃO confirmadas: ${confirmar.length}  (só são confirmadas as informadas em --confirmar=)`);
+  confirmar.forEach(u => console.log(`    • ${u.email.padEnd(32)} ${esperadas.get(u.email.toLowerCase())}  (criada ${fmt(u.metadata.creationTime)})`
+    + (CONFIRMAR_PEDIDAS.has(u.email.toLowerCase()) ? '  → SERÁ CONFIRMADA (pedida)' : '')));
+  const pedidasInvalidas = [...CONFIRMAR_PEDIDAS].filter(e => !confirmar.some(u => u.email.toLowerCase() === e));
+  if (pedidasInvalidas.length) console.log(`  ⚠ Ignoradas em --confirmar (não são contas esperadas pendentes): ${pedidasInvalidas.join(', ')}`);
+
+  // Lista fechada de Diretor(a)/CPEN (perfis_institucionais) — contas de função das unidades atuais
+  const perfis = new Map();   // e-mail → { perfil, unidade, nome }
+  unidades.forEach(u => {
+    const em = u.email.toLowerCase(), p = em.split('@')[0];
+    perfis.set(p + 'dir' + DOMINIO,  { perfil: 'dir',  unidade: em, nome: u.nome || '' });
+    perfis.set(p + 'cpen' + DOMINIO, { perfil: 'cpen', unidade: em, nome: u.nome || '' });
+  });
+  const colPerfis = db.collection('perfis_institucionais');
+  const jaNaLista = new Set((await colPerfis.get()).docs.map(d => d.id));
+  const novosPerfis = [...perfis.keys()].filter(e => !jaNaLista.has(e));
+  console.log(`\nLista fechada de Diretor(a)/CPEN (perfis_institucionais): ${perfis.size} contas de função`);
+  console.log(`  já na lista: ${perfis.size - novosPerfis.length} · a incluir: ${novosPerfis.length}`);
+  if (novosPerfis.length <= 20) novosPerfis.forEach(e => console.log(`    + ${e.padEnd(32)} ${perfis.get(e).perfil === 'dir' ? 'Diretor(a)' : 'CPEN'} — ${perfis.get(e).nome}`));
+  ALIAS_DIRETOR.forEach((principal, alias) => {
+    if (!perfis.has(principal)) console.log(`  ⚠ login alternativo ${alias} aponta para ${principal}, que não é conta de unidade cadastrada.`);
+  });
 
   if (suspeitas.length) {
     console.log(`\n⚠ CONTAS SUSPEITAS (padrão institucional sem unidade correspondente) — NÃO serão confirmadas.`);
@@ -107,8 +140,20 @@ rodar(async () => {
 
   if (!EXECUTAR) { rodape(); return; }
 
-  for (const u of confirmar) await auth.updateUser(u.uid, { emailVerified: true });
-  console.log(`\n✓ ${confirmar.length} conta(s) marcada(s) como confirmadas.`);
+  // 1) Lista fechada (só inclui o que falta; não mexe no que já existe)
+  for (let i = 0; i < novosPerfis.length; i += 400) {
+    const lote = db.batch();
+    novosPerfis.slice(i, i + 400).forEach(e => lote.set(colPerfis.doc(e), {
+      ...perfis.get(e), ativo: true, incluidoEm: new Date().toISOString(), incluidoPor: 'contas-institucionais',
+    }));
+    await lote.commit();
+  }
+  console.log(`\n✓ ${novosPerfis.length} conta(s) incluída(s) na lista fechada de Diretor(a)/CPEN.`);
+
+  // 2) Confirmação de e-mail: só as pedidas explicitamente
+  const aConfirmar = confirmar.filter(u => CONFIRMAR_PEDIDAS.has(u.email.toLowerCase()));
+  for (const u of aConfirmar) await auth.updateUser(u.uid, { emailVerified: true });
+  console.log(`✓ ${aConfirmar.length} conta(s) marcada(s) como confirmadas.`);
 
   if (CRIAR_SR) {
     for (const email of faltandoSR) {

@@ -20,6 +20,10 @@ on:
         description: 'Executar de verdade (desmarcado = só simulação)'
         type: boolean
         default: false
+      confirmar:
+        description: 'contas-institucionais: e-mails a CONFIRMAR, separados por vírgula (confira antes no Console quem criou cada conta). Vazio = nenhuma.'
+        type: string
+        default: ''
 
 jobs:
   admin:
@@ -39,12 +43,15 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_ANTIGO: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ANTIGO }}
           TAREFA: ${{ inputs.tarefa }}
           EXECUTAR: ${{ inputs.executar }}
+          CONFIRMAR: ${{ inputs.confirmar }}
         run: |
           FLAG=""
           if [ "$EXECUTAR" = "true" ]; then FLAG="--executar"; fi
+          # só letras, números, . _ - @ e vírgula (evita injeção no comando)
+          CONF="$(printf '%s' "$CONFIRMAR" | tr -cd 'A-Za-z0-9._@,-')"
           case "$TAREFA" in
-            contas-institucionais)         node contas-institucionais.js $FLAG ;;
-            criar-logins-superintendentes) node contas-institucionais.js --criar-sr $FLAG ;;
+            contas-institucionais)         node contas-institucionais.js "--confirmar=$CONF" $FLAG ;;
+            criar-logins-superintendentes) node contas-institucionais.js --criar-sr "--confirmar=$CONF" $FLAG ;;
             migrar-assinaturas-sr)         node migrar-assinaturas-sr.js $FLAG ;;
             migrar-projeto-antigo)         node migrar-projeto-antigo.js $FLAG ;;
             *) echo "Tarefa desconhecida: $TAREFA"; exit 1 ;;
