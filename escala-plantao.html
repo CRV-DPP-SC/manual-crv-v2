@@ -392,7 +392,8 @@ td{padding:.5rem .7rem;border-bottom:1px solid var(--bd);vertical-align:top}
       <h3>🌴 Folga do 8º plantão</h3>
       <div class="aviso av-amb aviso-conf">⚠️ <b>Importante:</b> o controle da folga do 8º plantão considera <b>somente os plantões com presença confirmada</b>. Confirme sua presença no dia de cada plantão (botão <b>✓ Confirmar Presença</b>) — plantão sem confirmação não conta para a folga.</div>
       <div class="pd-info" style="margin-bottom:.6rem">
-        Quem fizer <b>8 plantões ou mais no mês</b> (com presença confirmada) ganha <b>1 folga</b>. A folga fica disponível depois do 8º plantão,
+        Quem fizer <b>8 plantões ou mais no mês</b> (com presença confirmada) ganha <b>1 folga</b>.
+        O dia em que você usa uma <b>folga do 8º plantão</b> conta como plantão do mês (é folga remunerada); folga de banco de horas, férias, afastamentos e convocações não contam. A folga fica disponível depois do 8º plantão,
         é cumulativa e o sistema usa sempre a <b>mais antiga</b>. Para usar, cadastre a folga num dia em que você está escalado.
       </div>
       <button class="btn bv" id="btnFolga" onclick="abrirFolga()">＋ Cadastrar folga</button>
@@ -690,9 +691,13 @@ function validarPermuta(p,ignorar){
 // FOLGAS DO 8º PLANTÃO — créditos calculados pela escala; uso = lançamento "folga"
 // ═══════════════════════════════════════════════════════════════════════════
 // Plantões do mês para o crédito: só os REALIZADOS (presença confirmada, no dia
-// ou depois com justificativa) + os dias de folga cadastrada (a folga é
-// compensação e não tira o direito do mês). Plantão extra não conta.
-const plantoesCredito=(sid,m)=>diasDoMes(m).filter(n=>{const e=entrada(n,sid);return e&&(e.folga||confirmacoes.has(`${isoDe(n)}_${sid}`));});
+// ou depois com justificativa) + os dias de FOLGA DO 8º PLANTÃO (é folga
+// remunerada: não tira o direito do mês). Folga de banco de horas, férias,
+// afastamento, convocação etc. NÃO contam. Plantão extra não conta.
+const folga8=e=>!!(e&&e.folga&&!folgaBanco(e.folga));
+const plantoesCredito=(sid,m)=>diasDoMes(m).filter(n=>{const e=entrada(n,sid);return e&&(folga8(e)||(!e.folga&&confirmacoes.has(`${isoDe(n)}_${sid}`)));});
+// Dias em que o servidor estava escalado no mês (inclui os dias de folga cadastrada)
+const escaladoNoMes=(sid,m)=>diasDoMes(m).filter(n=>!!entrada(n,sid));
 function bancoFolgas(sid){
   const creditos=[];
   MESES_LISTA.forEach(m=>{const d=plantoesCredito(sid,m);
@@ -930,12 +935,12 @@ function renderFolgas(){
 
 function renderCoord(){
   const dias=diasDoMes(mesAtual);
-  let h=`<div class="tbl"><table><tr><th>Servidor</th><th class="num">Plantões</th><th class="num">Plantões realizados<br><small style="font-weight:400">(presença confirmada)</small></th><th class="num">Troca – solicitante</th><th class="num">Troca – solicitado</th><th class="num">Folga(s) 8º plantão disponível(is)</th><th class="num">Plantões extras</th></tr>`;
+  let h=`<div class="tbl"><table><tr><th>Servidor</th><th class="num">Plantões</th><th class="num">Plantões que contam p/ 8º<br><small style="font-weight:400">(presença confirmada + folga do 8º)</small></th><th class="num">Troca – solicitante</th><th class="num">Troca – solicitado</th><th class="num">Folga(s) 8º plantão disponível(is)</th><th class="num">Plantões extras</th></tr>`;
   EQUIPE.forEach(s=>{const d=dias.filter(n=>trabalha(s.id,n)),c=contPermutas(s.id,mesAtual);
-    const cf=d.filter(n=>confirmacoes.has(`${isoDe(n)}_${s.id}`)).length,ex=contExtras(s.id,mesAtual);
+    const de=escaladoNoMes(s.id,mesAtual),cf=plantoesCredito(s.id,mesAtual).length,ex=contExtras(s.id,mesAtual);
     h+=`<tr><td><b>${s.nome}</b> <span class="chip g-${s.g}">${s.grupo}</span></td>
       <td class="num">${clk(d.length,'plantoes',s.id)}</td>
-      <td class="num">${clk(d.length,'conf',s.id,`${cf}/${d.length}`)}</td>
+      <td class="num">${clk(de.length,'conf',s.id,`${cf}/${de.length}`)}</td>
       <td class="num">${clk(c.solicitante,'solicitante',s.id,`${c.solicitante}/${MAX_SOLICITANTE}`)}</td>
       <td class="num">${clk(c.solicitado,'solicitado',s.id,`${c.solicitado}/${MAX_SOLICITADO}`)}</td>
       <td class="num">${clk(bancoFolgas(s.id).disponiveis.length,'disp',s.id)}</td>
@@ -957,10 +962,12 @@ window.detalhe=(tipo,sid)=>{
     if(tipo==='disp')rod=`<button class="btn bv" onclick="abrirFolga(${sid===meuSid?'false':'true'},'','${sid}')">🌴 Cadastrar folga</button>`;
   }
   if(tipo==='plantoes'||tipo==='conf'){
-    const d=diasDoMes(m).filter(n=>trabalha(sid,n));
-    tit=`🗓️ ${s.nome} — ${tipo==='conf'?'plantões realizados (presença confirmada) em':'plantões em'} ${nomeMes(m)}`;
+    const d=tipo==='conf'?escaladoNoMes(sid,m):diasDoMes(m).filter(n=>trabalha(sid,n));
+    tit=`🗓️ ${s.nome} — ${tipo==='conf'?'plantões que contam para a folga do 8º em':'plantões em'} ${nomeMes(m)}`;
+    if(tipo==='conf')rod=`<div class="pd-info" style="margin:0">Contam: plantões com presença confirmada e dias de <b>folga do 8º plantão</b>. Não contam: folga de banco de horas, férias, afastamentos e plantões não confirmados.</div>`;
     c=d.map(n=>{const e=entrada(n,sid),cf=confirmacoes.get(`${isoDe(n)}_${sid}`);
-      const st=cf?(cf.justificativa?'<span class="st st-pendente">CONFIRMADA FORA DO DIA</span>':'<span class="st st-aceita">CONFIRMADA</span>')
+      const st=e&&e.folga?(folga8(e)?'<span class="st st-aceita">FOLGA DO 8º · CONTA</span>':'<span class="st st-inv">FOLGA BANCO DE HORAS · NÃO CONTA</span>')
+        :cf?(cf.justificativa?'<span class="st st-pendente">CONFIRMADA FORA DO DIA</span>':'<span class="st st-aceita">CONFIRMADA</span>')
         :n>N_HOJE?'<span class="st st-prev">A REALIZAR</span>':n===N_HOJE?'<span class="st st-pendente">HOJE · PENDENTE</span>':'<span class="st st-inv">NÃO CONFIRMADA</span>';
       return lin(`<span class="let let-${letra(n)}" style="width:18px;height:18px;font-size:.6rem">${letra(n)}</span> <b>${SEM_L[dsem(n)]}, ${brAno(n)}</b>`,
         descricaoEntrada(e,n)||'Plantão da escala',tipo==='conf'?st:'');}).join('');
