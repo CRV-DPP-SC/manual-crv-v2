@@ -16,6 +16,7 @@ on:
           - criar-logins-superintendentes
           - migrar-assinaturas-sr
           - migrar-projeto-antigo
+          - criar-indices
       executar:
         description: 'Executar de verdade (desmarcado = só simulação)'
         type: boolean
@@ -54,5 +55,6 @@ jobs:
             criar-logins-superintendentes) node contas-institucionais.js --criar-sr "--confirmar=$CONF" $FLAG ;;
             migrar-assinaturas-sr)         node migrar-assinaturas-sr.js $FLAG ;;
             migrar-projeto-antigo)         node migrar-projeto-antigo.js $FLAG ;;
+            criar-indices)                 node criar-indices.js $FLAG ;;
             *) echo "Tarefa desconhecida: $TAREFA"; exit 1 ;;
           esac

@@ -243,13 +243,41 @@ function _escopoSolicitacoes() {
 // invalida o cache — então quem assina vê o resultado na hora.
 const CACHE_SOLICITACOES_MS = 3 * 60 * 1000;
 let _cacheSol = { chave: null, em: 0, promessa: null };
-function _invalidarSolicitacoes() { _cacheSol = { chave: null, em: 0, promessa: null }; }
+function _invalidarSolicitacoes() {
+  _cacheSol = { chave: null, em: 0, promessa: null };
+  _transfDocsCache = { local: null, externa: null };
+}
+
+// Janela padrão: só documentos com movimentação (criação, assinatura, cancelamento…)
+// nos últimos 30 dias. O histórico completo é buscado só quando alguém pede.
+// As assinaturas pendentes da própria pessoa entram sempre, mesmo se antigas.
+const JANELA_DIAS = 30;
+let _historicoCompleto = false;
+let _recarregarVisao = null;   // refaz a tela atual depois de trocar a janela
+
+function _avisoJanelaHtml() {
+  const estilo = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;'
+    + 'margin-bottom:12px;padding:8px 12px;border-radius:var(--radius);background:var(--surface-2);'
+    + 'font-size:.78rem;color:var(--txt-2);';
+  const btn = 'padding:5px 10px;border-radius:var(--radius);border:1px solid var(--border);'
+    + 'background:var(--bg-card);color:var(--txt-1);font-family:inherit;font-size:.76rem;cursor:pointer;';
+  return _historicoCompleto
+    ? `<div class="p-aviso-janela" style="${estilo}"><span>📚 Mostrando o <b>histórico completo</b>.</span>
+         <button style="${btn}" onclick="_alternarJanelaHistorico()">Voltar aos últimos ${JANELA_DIAS} dias</button></div>`
+    : `<div class="p-aviso-janela" style="${estilo}"><span>🗓️ Mostrando documentos com movimentação nos <b>últimos ${JANELA_DIAS} dias</b>.</span>
+         <button style="${btn}" onclick="_alternarJanelaHistorico()">Ver histórico completo</button></div>`;
+}
+window._alternarJanelaHistorico = function () {
+  _historicoCompleto = !_historicoCompleto;
+  _invalidarSolicitacoes();
+  if (_recarregarVisao) _recarregarVisao();
+};
 window._invalidarSolicitacoes = _invalidarSolicitacoes;
 
 // Devolve algo com a mesma "cara" do snapshot (forEach/docs/size), do mais novo ao mais antigo
 function _lerSolicitacoes() {
   const esc = _escopoSolicitacoes();
-  const chave = esc ? esc.join('|') : 'estado';
+  const chave = (esc ? esc.join('|') : 'estado') + (_historicoCompleto ? '|completo' : '|janela');
   if (_cacheSol.promessa && _cacheSol.chave === chave && Date.now() - _cacheSol.em < CACHE_SOLICITACOES_MS) {
     return _cacheSol.promessa;
   }
@@ -259,12 +287,34 @@ function _lerSolicitacoes() {
   return promessa;
 }
 async function _buscarSolicitacoes(esc) {
-  const q = esc
-    ? query(collection(db, 'solicitacoes'), where(esc[0], 'array-contains', esc[1]))
-    : query(collection(db, 'solicitacoes'), orderBy('criadoEm', 'desc'));
-  const snap = await getDocs(q);
+  const col = collection(db, 'solicitacoes');
+  const filtroEscopo = esc ? [where(esc[0], 'array-contains', esc[1])] : [];
+  let docs;
+  if (_historicoCompleto) {
+    docs = (await getDocs(query(col, ...filtroEscopo))).docs;
+  } else {
+    const desde = new Date(Date.now() - JANELA_DIAS * 24 * 60 * 60 * 1000);
+    let recentes;
+    try {
+      recentes = (await getDocs(query(col, ...filtroEscopo, where('atualizadoEm', '>=', desde)))).docs;
+    } catch (e) {
+      // Índice composto ainda não criado no Firebase: usa a consulta antiga (sem janela)
+      // para o painel não parar. O link para criar o índice aparece no console.
+      if (e.code !== 'failed-precondition') throw e;
+      console.warn('[painel] Falta índice para a janela de ' + JANELA_DIAS + ' dias — usando histórico completo.', e.message);
+      recentes = (await getDocs(query(col, ...filtroEscopo))).docs;
+    }
+    // Minhas pendências entram sempre, mesmo com mais de 30 dias
+    let minhas = [];
+    if (usuarioAtual?.email) {
+      try { minhas = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
+    }
+    const porId = new Map(recentes.map(d => [d.id, d]));
+    minhas.forEach(d => { if (!porId.has(d.id)) porId.set(d.id, d); });
+    docs = [...porId.values()];
+  }
   const ms = d => d.data().criadoEm?.toMillis?.() || 0;
-  const docs = esc ? snap.docs.slice().sort((a, b) => ms(b) - ms(a)) : snap.docs;
+  docs = docs.slice().sort((a, b) => ms(b) - ms(a));
   return { docs, size: docs.length, empty: !docs.length, forEach: fn => docs.forEach(fn) };
 }
 
@@ -921,6 +971,7 @@ let _transfHistEscopoAtual = 'local';
 let _transfHistFiltroAtual = 'todos';
 
 window.abrirTransferenciasEscopo = async function(escopo, sub) {
+  _recarregarVisao = () => abrirTransferenciasEscopo(escopo, sub);
   _abaAtiva   = `${escopo}_${sub}`;
   _grupoAtivo = escopo === 'local' ? 'transf_local' : 'transf_externa';
   _atualizarBreadcrumb();
@@ -1127,6 +1178,7 @@ window._mostrarSubGrupo = function(grupoId) {
 // ABAS
 // ══════════════════════════════════════════════
 window.carregarAba = async function (aba) {
+  _recarregarVisao = () => carregarAba(aba);
   /* Rastreia grupo e aba para breadcrumb (navegação em cartões) */
   _abaAtiva   = aba;
   _grupoAtivo = _GRUPO_DE_ABA[aba] || _grupoAtivo;
@@ -1518,6 +1570,10 @@ window.filtrarHistorico = function (valor) {
 };
 
 function renderizarLista(el, lista, tipo) {
+  _renderizarListaBase(el, lista, tipo);
+  if (el && !el.closest('.p-dashboard')) el.insertAdjacentHTML('afterbegin', _avisoJanelaHtml());
+}
+function _renderizarListaBase(el, lista, tipo) {
   _selSols.clear();
   _selSolsData = lista;
   _selCtx = 'sols';
@@ -1886,6 +1942,7 @@ window.abrirUsuariosPainel = function () { carregarAba('acessos'); };
 window.mostrarDashboard = function () { mostrarDashboard(); };
 
 async function mostrarDashboard() {
+  _recarregarVisao = () => mostrarDashboard();
   document.querySelector('.p-abas').style.display = 'none';
   const corpo = document.getElementById('p-corpo');
   corpo.className = 'dashboard-mode';
@@ -1908,6 +1965,7 @@ async function mostrarDashboard() {
     } else {
       _renderDashSR(corpo);
     }
+    corpo.insertAdjacentHTML('afterbegin', _avisoJanelaHtml());
   } catch (e) {
     corpo.innerHTML = `<div style="padding:32px;color:var(--vermelho);">Erro ao carregar: ${escHtml(e.message)}</div>`;
   }
