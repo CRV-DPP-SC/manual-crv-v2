@@ -248,36 +248,53 @@ function _invalidarSolicitacoes() {
   _transfDocsCache = { local: null, externa: null };
 }
 
-// Janela padrão: só documentos com movimentação (criação, assinatura, cancelamento…)
-// nos últimos 30 dias. O histórico completo é buscado só quando alguém pede.
-// As assinaturas pendentes da própria pessoa entram sempre, mesmo se antigas.
+// Período exibido:
+//  'janela'  → padrão: documentos com movimentação (criação, assinatura, cancelamento…)
+//              nos últimos 30 dias + as assinaturas pendentes da própria pessoa (mesmo antigas).
+//  'AAAA-MM' → só os documentos CRIADOS naquele mês (consulta do histórico, mês a mês).
+// Nunca se lê o histórico inteiro de uma vez — era o que estourava a cota.
 const JANELA_DIAS = 30;
-let _historicoCompleto = false;
-let _recarregarVisao = null;   // refaz a tela atual depois de trocar a janela
+const MESES_HISTORICO = 36;   // quantos meses aparecem no seletor
+let _periodo = 'janela';
+let _recarregarVisao = null;  // refaz a tela atual depois de trocar o período
 
+const _NOMES_MES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho',
+                    'Agosto','Setembro','Outubro','Novembro','Dezembro'];
+function _opcoesPeriodo() {
+  const ops = [['janela', `Últimos ${JANELA_DIAS} dias`]];
+  const d = new Date(); d.setDate(1);
+  for (let k = 0; k < MESES_HISTORICO; k++) {
+    const v = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    ops.push([v, `${_NOMES_MES[d.getMonth()]} ${d.getFullYear()} (criados no mês)`]);
+    d.setMonth(d.getMonth() - 1);
+  }
+  return ops;
+}
 function _avisoJanelaHtml() {
   const estilo = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;'
     + 'margin-bottom:12px;padding:8px 12px;border-radius:var(--radius);background:var(--surface-2);'
     + 'font-size:.78rem;color:var(--txt-2);';
-  const btn = 'padding:5px 10px;border-radius:var(--radius);border:1px solid var(--border);'
-    + 'background:var(--bg-card);color:var(--txt-1);font-family:inherit;font-size:.76rem;cursor:pointer;';
-  return _historicoCompleto
-    ? `<div class="p-aviso-janela" style="${estilo}"><span>📚 Mostrando o <b>histórico completo</b>.</span>
-         <button style="${btn}" onclick="_alternarJanelaHistorico()">Voltar aos últimos ${JANELA_DIAS} dias</button></div>`
-    : `<div class="p-aviso-janela" style="${estilo}"><span>🗓️ Mostrando documentos com movimentação nos <b>últimos ${JANELA_DIAS} dias</b>.</span>
-         <button style="${btn}" onclick="_alternarJanelaHistorico()">Ver histórico completo</button></div>`;
+  const sel = 'padding:6px 10px;border-radius:var(--radius);border:1px solid var(--border);'
+    + 'background:var(--bg-card);color:var(--txt-1);font-family:inherit;font-size:.78rem;';
+  const texto = _periodo === 'janela'
+    ? `🗓️ Mostrando documentos com movimentação nos <b>últimos ${JANELA_DIAS} dias</b>.`
+    : `📚 Mostrando documentos <b>criados em ${escHtml(_opcoesPeriodo().find(o => o[0] === _periodo)?.[1].replace(' (criados no mês)', '') || _periodo)}</b>.`;
+  return `<div class="p-aviso-janela" style="${estilo}"><span>${texto}</span>
+    <label style="display:flex;align-items:center;gap:6px;">Período:
+      <select style="${sel}" onchange="_trocarPeriodo(this.value)">
+        ${_opcoesPeriodo().map(([v, l]) => `<option value="${v}"${v === _periodo ? ' selected' : ''}>${l}</option>`).join('')}
+      </select></label></div>`;
 }
-window._alternarJanelaHistorico = function () {
-  _historicoCompleto = !_historicoCompleto;
+window._trocarPeriodo = function (valor) {
+  _periodo = valor || 'janela';
   _invalidarSolicitacoes();
   if (_recarregarVisao) _recarregarVisao();
 };
-window._invalidarSolicitacoes = _invalidarSolicitacoes;
 
 // Devolve algo com a mesma "cara" do snapshot (forEach/docs/size), do mais novo ao mais antigo
 function _lerSolicitacoes() {
   const esc = _escopoSolicitacoes();
-  const chave = (esc ? esc.join('|') : 'estado') + (_historicoCompleto ? '|completo' : '|janela');
+  const chave = (esc ? esc.join('|') : 'estado') + '|' + _periodo;
   if (_cacheSol.promessa && _cacheSol.chave === chave && Date.now() - _cacheSol.em < CACHE_SOLICITACOES_MS) {
     return _cacheSol.promessa;
   }
@@ -289,27 +306,34 @@ function _lerSolicitacoes() {
 async function _buscarSolicitacoes(esc) {
   const col = collection(db, 'solicitacoes');
   const filtroEscopo = esc ? [where(esc[0], 'array-contains', esc[1])] : [];
-  let docs;
-  if (_historicoCompleto) {
-    docs = (await getDocs(query(col, ...filtroEscopo))).docs;
+  let campo, ini, fim;
+  if (_periodo === 'janela') {
+    campo = 'atualizadoEm';
+    ini = new Date(Date.now() - JANELA_DIAS * 24 * 60 * 60 * 1000);
   } else {
-    const desde = new Date(Date.now() - JANELA_DIAS * 24 * 60 * 60 * 1000);
-    let recentes;
-    try {
-      recentes = (await getDocs(query(col, ...filtroEscopo, where('atualizadoEm', '>=', desde)))).docs;
-    } catch (e) {
-      // Índice composto ainda não criado no Firebase: usa a consulta antiga (sem janela)
-      // para o painel não parar. O link para criar o índice aparece no console.
-      if (e.code !== 'failed-precondition') throw e;
-      console.warn('[painel] Falta índice para a janela de ' + JANELA_DIAS + ' dias — usando histórico completo.', e.message);
-      recentes = (await getDocs(query(col, ...filtroEscopo))).docs;
-    }
+    const [a, m] = _periodo.split('-').map(Number);
+    campo = 'criadoEm';
+    ini = new Date(a, m - 1, 1);
+    fim = new Date(a, m, 1);
+  }
+  const filtroData = [where(campo, '>=', ini), ...(fim ? [where(campo, '<', fim)] : [])];
+  let docs;
+  try {
+    docs = (await getDocs(query(col, ...filtroEscopo, ...filtroData))).docs;
+  } catch (e) {
+    // Índice composto ainda não criado/ativo no Firebase: lê o escopo sem filtro de data
+    // e filtra aqui, para o painel não parar. O link para criar o índice aparece no console.
+    if (e.code !== 'failed-precondition') throw e;
+    console.warn('[painel] Falta índice (' + campo + ') — usando a consulta sem filtro de data.', e.message);
+    const t = d => d.data()[campo]?.toMillis?.() || 0;
+    docs = (await getDocs(query(col, ...filtroEscopo))).docs
+      .filter(d => t(d) >= ini.getTime() && (!fim || t(d) < fim.getTime()));
+  }
+  if (_periodo === 'janela' && usuarioAtual?.email) {
     // Minhas pendências entram sempre, mesmo com mais de 30 dias
     let minhas = [];
-    if (usuarioAtual?.email) {
-      try { minhas = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
-    }
-    const porId = new Map(recentes.map(d => [d.id, d]));
+    try { minhas = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
+    const porId = new Map(docs.map(d => [d.id, d]));
     minhas.forEach(d => { if (!porId.has(d.id)) porId.set(d.id, d); });
     docs = [...porId.values()];
   }
