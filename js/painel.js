@@ -237,9 +237,28 @@ function _escopoSolicitacoes() {
   if (perfilAtual === 'super') return ['srs', escopoAtual.codigo];
   return ['unidades', (escopoAtual?.email || '-').toLowerCase()];
 }
+// Cache curto: Home, abas e dashboard reaproveitam a mesma leitura em vez de
+// buscar o histórico inteiro do escopo a cada clique (era o que estourava a cota).
+// Qualquer gravação em solicitações feita aqui, ou mudança nas minhas pendências,
+// invalida o cache — então quem assina vê o resultado na hora.
+const CACHE_SOLICITACOES_MS = 3 * 60 * 1000;
+let _cacheSol = { chave: null, em: 0, promessa: null };
+function _invalidarSolicitacoes() { _cacheSol = { chave: null, em: 0, promessa: null }; }
+window._invalidarSolicitacoes = _invalidarSolicitacoes;
+
 // Devolve algo com a mesma "cara" do snapshot (forEach/docs/size), do mais novo ao mais antigo
-async function _lerSolicitacoes() {
+function _lerSolicitacoes() {
   const esc = _escopoSolicitacoes();
+  const chave = esc ? esc.join('|') : 'estado';
+  if (_cacheSol.promessa && _cacheSol.chave === chave && Date.now() - _cacheSol.em < CACHE_SOLICITACOES_MS) {
+    return _cacheSol.promessa;
+  }
+  const promessa = _buscarSolicitacoes(esc);
+  _cacheSol = { chave, em: Date.now(), promessa };
+  promessa.catch(() => { if (_cacheSol.promessa === promessa) _invalidarSolicitacoes(); });
+  return promessa;
+}
+async function _buscarSolicitacoes(esc) {
   const q = esc
     ? query(collection(db, 'solicitacoes'), where(esc[0], 'array-contains', esc[1]))
     : query(collection(db, 'solicitacoes'), orderBy('criadoEm', 'desc'));
@@ -268,6 +287,7 @@ function _iniciarListenerPendencias() {
     });
 
     _atualizarBadgePendencias(pendentes.length);
+    if (!_primeiraExecucaoSnap) _invalidarSolicitacoes();   // algo mudou nas minhas pendências
 
     /* Notifica apenas quando chega item NOVO (não na carga inicial) */
     const novosIds = pendentes.map(p => p.id).filter(id => !_prevPendenciasIds.has(id));
@@ -1367,6 +1387,7 @@ async function _bulkCancelarExec(ids, motivo) {
         cancelamento: { por: usuarioAtual.email, nome: nomeExibidoAtual(), perfil: _labelPerfil[perfilAtual] || perfilAtual, motivo, em: new Date().toISOString() },
         atualizadoEm: serverTimestamp(),
       });
+      _invalidarSolicitacoes();
       ok++;
     } catch { err++; }
   }
@@ -1380,7 +1401,7 @@ window.bulkExcluirSols = async function() {
   const ids = [..._selSols];
   let ok = 0, err = 0;
   for (const id of ids) {
-    try { await deleteDoc(doc(db, 'solicitacoes', id)); ok++; } catch { err++; }
+    try { await deleteDoc(doc(db, 'solicitacoes', id)); _invalidarSolicitacoes(); ok++; } catch { err++; }
   }
   selLimpar();
   showToastPainel(`${ok} documento(s) excluído(s)${err ? ` · ${err} erro(s)` : ''}.`);
@@ -1705,6 +1726,7 @@ async function _registrarAcao(id, status, motivo) {
     posicoes.forEach(i => { upd['acoesEm.a' + i] = serverTimestamp(); });
     tx.update(ref, upd);
   });
+  _invalidarSolicitacoes();
 }
 
 async function _executarAssinatura(id) {
@@ -1800,6 +1822,7 @@ window.confirmarCancelar = async function () {
       },
       atualizadoEm: serverTimestamp()
     });
+    _invalidarSolicitacoes();
     fecharModalCancelar();
     showToastPainel('Solicitação cancelada.');
     carregarAba('cancelados');
@@ -1813,6 +1836,7 @@ window.excluirOficio = async function (id) {
   if (!confirm('Excluir permanentemente este documento? Esta ação não pode ser desfeita.')) return;
   try {
     await deleteDoc(doc(db, 'solicitacoes', id));
+    _invalidarSolicitacoes();
     showToastPainel('Documento excluído.');
     const abaAtiva = _ehNavCartoes() ? _abaAtiva : document.querySelector('.p-aba-btn.ativa')?.dataset.aba;
     if (abaAtiva) carregarAba(abaAtiva);
@@ -2352,6 +2376,7 @@ window.salvarRetificacao = async function () {
       antes:         { conteudo: s.conteudo || '', presos: s.presos || [], resumo: s.resumo || '' },
     });
     await updateDoc(doc(db, 'solicitacoes', id), { conteudo, presos, resumo, retificado: true });
+    _invalidarSolicitacoes();
     _retLocal[id] = { conteudo, presos, resumo, retificado: true };
     _retAtualizarCard(id);
     showToastPainel('Retificação salva. As assinaturas foram mantidas.');
@@ -3692,5 +3717,6 @@ window.criarSolicitacaoAssinatura = async function ({ titulo, conteudo, unidadeO
     atualizadoEm: serverTimestamp(),
   };
   const docRef  = await addDoc(collection(db, 'solicitacoes'), { ...dados, ...indiceSolicitacao(dados, UNIDADES) });
+  _invalidarSolicitacoes();
   return docRef.id;
 };
