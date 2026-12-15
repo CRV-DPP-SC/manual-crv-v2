@@ -256,6 +256,14 @@ function _invalidarSolicitacoes() {
 const JANELA_DIAS = 30;
 const MESES_HISTORICO = 36;   // quantos meses aparecem no seletor
 let _periodo = 'janela';
+// Visão do estado inteiro (CRV sem regional/unidade escolhida): só carrega quando a
+// pessoa pede no botão. Até lá, mostra apenas as pendências dela (consulta pequena).
+let _estadoLiberado = false;
+window._carregarVisaoEstado = function () {
+  _estadoLiberado = true;
+  _invalidarSolicitacoes();
+  if (_recarregarVisao) _recarregarVisao();
+};
 let _recarregarVisao = null;  // refaz a tela atual depois de trocar o período
 
 const _NOMES_MES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho',
@@ -271,6 +279,14 @@ function _opcoesPeriodo() {
   return ops;
 }
 function _avisoJanelaHtml() {
+  if (_escopoSolicitacoes() === null && !_estadoLiberado) {
+    return `<div class="p-aviso-janela" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;`
+      + `margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--surface-2);font-size:.8rem;color:var(--txt-2);">`
+      + `<span>🗺️ A <b>visão do estado</b> não foi carregada — aqui aparecem só as <b>suas pendências</b>. `
+      + `Para ver uma regional ou unidade, use o seletor acima.</span>`
+      + `<button style="padding:6px 12px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg-card);`
+      + `color:var(--txt-1);font-family:inherit;font-size:.78rem;cursor:pointer;" onclick="_carregarVisaoEstado()">Carregar visão do estado</button></div>`;
+  }
   const estilo = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;'
     + 'margin-bottom:12px;padding:8px 12px;border-radius:var(--radius);background:var(--surface-2);'
     + 'font-size:.78rem;color:var(--txt-2);';
@@ -294,7 +310,7 @@ window._trocarPeriodo = function (valor) {
 // Devolve algo com a mesma "cara" do snapshot (forEach/docs/size), do mais novo ao mais antigo
 function _lerSolicitacoes() {
   const esc = _escopoSolicitacoes();
-  const chave = (esc ? esc.join('|') : 'estado') + '|' + _periodo;
+  const chave = (esc ? esc.join('|') : 'estado' + (_estadoLiberado ? '' : '-bloqueado')) + '|' + _periodo;
   if (_cacheSol.promessa && _cacheSol.chave === chave && Date.now() - _cacheSol.em < CACHE_SOLICITACOES_MS) {
     return _cacheSol.promessa;
   }
@@ -305,6 +321,14 @@ function _lerSolicitacoes() {
 }
 async function _buscarSolicitacoes(esc) {
   const col = collection(db, 'solicitacoes');
+  if (esc === null && !_estadoLiberado) {
+    // Visão do estado ainda não pedida: só as minhas pendências
+    let docs = [];
+    if (usuarioAtual?.email) {
+      try { docs = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
+    }
+    return { docs, size: docs.length, empty: !docs.length, forEach: fn => docs.forEach(fn) };
+  }
   const filtroEscopo = esc ? [where(esc[0], 'array-contains', esc[1])] : [];
   let campo, ini, fim;
   if (_periodo === 'janela') {
@@ -1052,6 +1076,7 @@ window.filtrarTransfHistorico = function (valor) {
 };
 
 window.mostrarLandingGrupos = async function() {
+  _recarregarVisao = () => mostrarLandingGrupos();
   _grupoAtivo = null;
   _abaAtiva   = null;
   _atualizarBreadcrumb();
@@ -1092,6 +1117,7 @@ window.mostrarLandingGrupos = async function() {
   corpo.innerHTML = `
   <div style="padding:28px 32px 40px;">
     ${unNome ? `<p style="font-size:.78rem;color:var(--txt-3);margin:0 0 4px;">📍 ${unNome}</p>` : ''}
+    ${_escopoSolicitacoes() === null && !_estadoLiberado ? _avisoJanelaHtml() : ''}
     <h1 style="font-size:1.15rem;font-weight:800;color:var(--txt-1);margin:0 0 6px;">VISÃO GERAL</h1>
     <p style="font-size:.88rem;color:var(--txt-2);margin:0 0 22px;">${_fraseSituacao(aguardando)}</p>
 

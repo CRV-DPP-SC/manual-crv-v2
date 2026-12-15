@@ -104,12 +104,66 @@ async function enviarPushPessoas({ emails, titulo, corpo, tag, url }) {
 }
 
 // ── Diretório de pessoas (carregado sob demanda, uma vez por execução) ──
+// Para economizar a cota de leituras do Firestore, a lista montada fica guardada
+// num único documento (sistema_estado/notificacoes_diretorio). Ela só é refeita
+// quando algo muda — servidor aprovado/recusado/revogado/excluído, troca de unidade,
+// equipe CRV ou cadastro de unidades — ou quando tem mais de 24 h (garantia).
+// Conferir se algo mudou custa ~6 leituras; remontar custa uma leitura por servidor.
+const DIRETORIO_DOC = ['sistema_estado', 'notificacoes_diretorio'];
+const DIRETORIO_VALIDADE_MS = 24 * 60 * 60 * 1000;
 let _diretorio = null;
+
+async function _assinaturaDiretorio(cfgData) {
+  const cad = db.collection('usuarios_cadastrados');
+  const eq  = db.collection('equipe_crv');
+  const conta = q => q.count().get().then(r => r.data().count);
+  const maisRecente = campo => cad.orderBy(campo, 'desc').limit(1).get()
+    .then(r => r.empty ? '' : String(r.docs[0].get(campo)?.toMillis?.() || ''));
+  const partes = await Promise.all([
+    conta(cad.where('status', '==', 'aprovado')),
+    conta(cad),
+    maisRecente('aprovadoEm'),
+    maisRecente('unidadeAlteradaEm'),
+    conta(eq),
+    conta(eq.where('ativo', '==', true)),
+  ]);
+  const cfgHash = require('crypto').createHash('md5').update(JSON.stringify(cfgData || {})).digest('hex');
+  return partes.join('|') + '|' + cfgHash;
+}
+
 async function diretorio() {
   if (_diretorio) return _diretorio;
   const cfg = await db.collection('unidades_config').doc('principal').get();
-  const unidades = cfg.exists ? (cfg.data().unidades || []) : [];
-  const srs      = cfg.exists ? Object.keys(cfg.data().sr || {}) : [];
+  const cfgData = cfg.exists ? cfg.data() : {};
+  const cacheRef = db.collection(DIRETORIO_DOC[0]).doc(DIRETORIO_DOC[1]);
+  let assinatura = null;
+  try {
+    assinatura = await _assinaturaDiretorio(cfgData);
+    const cache = await cacheRef.get();
+    const c = cache.exists ? cache.data() : null;
+    if (c && c.assinatura === assinatura && Array.isArray(c.pessoas)
+        && Date.now() - (c.montadoEm?.toMillis?.() || 0) < DIRETORIO_VALIDADE_MS) {
+      const pessoas = c.pessoas;
+      _diretorio = { pessoas, porEmail: new Map(pessoas.map(p => [canonico(p.email), p])) };
+      console.log(`[diretório] lista guardada reaproveitada (${pessoas.length} pessoas).`);
+      return _diretorio;
+    }
+  } catch (e) { console.warn('[diretório] não deu para usar a lista guardada:', e.message); }
+
+  _diretorio = await _montarDiretorio(cfgData);
+  if (assinatura) {
+    try {
+      await cacheRef.set({ assinatura, montadoEm: admin.firestore.Timestamp.now(),
+                           pessoas: JSON.parse(JSON.stringify(_diretorio.pessoas)) });
+      console.log(`[diretório] lista remontada e guardada (${_diretorio.pessoas.length} pessoas).`);
+    } catch (e) { console.warn('[diretório] não deu para guardar a lista:', e.message); }
+  }
+  return _diretorio;
+}
+
+async function _montarDiretorio(cfgData) {
+  const unidades = cfgData.unidades || [];
+  const srs      = Object.keys(cfgData.sr || {});
   const pessoas = [];
   // Equipe CRV: mesma regra de js/equipe-crv.js (fixos + lista antiga sem documento + ativos da coleção)
   const fixos = ['rodrigo.l.pastore@gmail.com', 'jessicaveiga9@gmail.com'];
@@ -134,8 +188,7 @@ async function diretorio() {
                    srCod: c.srUnidade || un?.sr || '', nome: (c.nome || c.email) + (un ? ' — ' + un.nome : '') });
   });
   const porEmail = new Map(pessoas.map(p => [canonico(p.email), p]));
-  _diretorio = { pessoas, porEmail };
-  return _diretorio;
+  return { pessoas, porEmail };
 }
 
 async function nomeDe(email) {
