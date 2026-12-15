@@ -155,6 +155,7 @@ const dadosPromise = carregarDados();
 // AUTH
 // ══════════════════════════════════════════════
 onAuthStateChanged(auth, async (user) => {
+  window._painelLogado = !!user;   // usado pelo logout por inatividade (js/inatividade.js)
   await dadosPromise;
   if (user) {
     await garantirEquipe(EMAILS_CRV);
