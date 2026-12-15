@@ -17,6 +17,7 @@ on:
           - migrar-assinaturas-sr
           - migrar-projeto-antigo
           - criar-indices
+          - medir-colecoes
       executar:
         description: 'Executar de verdade (desmarcado = só simulação)'
         type: boolean
@@ -56,5 +57,6 @@ jobs:
             migrar-assinaturas-sr)         node migrar-assinaturas-sr.js $FLAG ;;
             migrar-projeto-antigo)         node migrar-projeto-antigo.js $FLAG ;;
             criar-indices)                 node criar-indices.js $FLAG ;;
+            medir-colecoes)                node medir-colecoes.js ;;
             *) echo "Tarefa desconhecida: $TAREFA"; exit 1 ;;
           esac

@@ -3802,3 +3802,37 @@ window.criarSolicitacaoAssinatura = async function ({ titulo, conteudo, unidadeO
   _invalidarSolicitacoes();
   return docRef.id;
 };
+
+// ── Atualização automática ─────────────────────────────────────────
+// Muita gente deixa o painel aberto por dias, rodando uma versão antiga.
+// A cada 15 min o painel confere (no GitHub Pages, sem gastar cota do Firestore)
+// se o painel.html aponta para um painel.js mais novo. Se sim, recarrega sozinho
+// assim que a aba estiver em segundo plano — ou já, se ela estiver escondida.
+(function _verificarNovaVersao() {
+  const minha = new URL(import.meta.url).searchParams.get('v');
+  if (!minha) return;
+  let pendente = false;
+  const recarregar = () => { if (document.hidden) location.reload(); };
+  document.addEventListener('visibilitychange', () => { if (pendente) recarregar(); });
+  const conferir = async () => {
+    if (pendente) return;
+    try {
+      const r = await fetch('painel.html?_=' + Date.now(), { cache: 'no-store' });
+      const m = (await r.text()).match(/painel\.js\?v=(\w+)/);
+      if (m && m[1] !== minha) {
+        pendente = true;
+        if (document.hidden) return recarregar();
+        // Visível: avisa e recarrega quando a pessoa trocar de aba/janela
+        const aviso = document.createElement('div');
+        aviso.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9999;'
+          + 'padding:10px 14px;border-radius:8px;background:#1a2a4a;color:#fff;font-size:.82rem;'
+          + 'box-shadow:0 4px 16px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;';
+        aviso.innerHTML = 'Há uma versão nova do painel. '
+          + '<button style="padding:4px 10px;border:none;border-radius:6px;background:#fff;color:#1a2a4a;cursor:pointer;font-family:inherit;">Atualizar agora</button>';
+        aviso.querySelector('button').onclick = () => location.reload();
+        document.body.appendChild(aviso);
+      }
+    } catch (_) { /* sem rede: tenta de novo depois */ }
+  };
+  setInterval(conferir, 15 * 60 * 1000);
+})();
