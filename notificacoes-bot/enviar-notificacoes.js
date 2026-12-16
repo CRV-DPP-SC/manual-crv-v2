@@ -492,7 +492,8 @@ async function main() {
   try { await indexarTudoUmaVez(estadoRef, estadoSnap.exists ? estadoSnap.data() : {}); } catch (e) { console.error('Erro ao indexar solicitações:', e.message); }
 
   // Cada etapa independente: a falha de uma não impede as outras
-  const etapas = { processarCadastros, processarSolicitacoes, processarAvisos, processarMensagens, processarRecados, processarTrocasPlantao };
+  // processarMensagens/processarRecados desligados: chat e recados foram removidos do site (dez/2026)
+  const etapas = { processarCadastros, processarSolicitacoes, processarAvisos, processarTrocasPlantao };
   const resultados = await Promise.allSettled(Object.values(etapas).map(f => f(desde)));
   let falhou = false;
   resultados.forEach((r, i) => {

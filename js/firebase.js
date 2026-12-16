@@ -25,9 +25,6 @@ let _senhaPrimeiroAcesso = null;
 // ══════════════════════════════════════════════
 // PRESENÇA — usuários online
 // ══════════════════════════════════════════════
-const PRESENCA_INTERVALO_MS = 5 * 60 * 1000;    // envia sinal de vida a cada 5 min
-const PRESENCA_TOLERANCIA_MS = 6 * 60 * 1000;   // considera "online" até 6 min sem sinal
-let _presencaTimer = null;
 let _presencaInfo  = null; // { tipo, unidadeEmail, unidadeNome, srCod, nome }
 
 // ══════════════════════════════════════════════
@@ -59,8 +56,6 @@ function _mostrarTopbarVisitante() {
   area.innerHTML = `<button class="btn-topbar-login" onclick="window._abrirModalLogin()">Entrar</button>`;
   const btnS = document.getElementById('sidebar-btn-senha');
   if (btnS) btnS.style.display = 'none';
-  const btnM = document.getElementById('sidebar-btn-mensagens');
-  if (btnM) btnM.style.display = 'none';
   const atalhos = document.getElementById('sidebar-painel-atalhos');
   if (atalhos) atalhos.style.display = 'none';
   _mostrarSubMenuCRV(false);
@@ -351,184 +346,15 @@ async function _iniciarPresenca(user) {
   if (!_presencaInfo) _presencaInfo = { tipo, unidadeEmail, srCod, nome: _nomeExibicao(email) };
   window._presencaInfo = _presencaInfo;
 
-  const enviarPulso = async () => {
-    if (document.hidden) return;
-    try {
-      await setDoc(doc(db, 'presencas', user.uid), {
-        nome: _presencaInfo.nome, email, perfil: tipo,
-        unidadeEmail, srCod,
-        updatedAt: serverTimestamp()
-      });
-      await setDoc(doc(db, 'presencas_pulso', user.uid), { ts: serverTimestamp() });
-    } catch (_) { /* falha de pulso não deve travar a navegação */ }
-  };
-
-  enviarPulso();
-  clearInterval(_presencaTimer);
-  _presencaTimer = setInterval(enviarPulso, PRESENCA_INTERVALO_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) enviarPulso(); });
-
-  // Contador "online": cada atualização custa 1 leitura. Antes rodava a cada 5 min em
-  // TODA aba aberta (inclusive esquecidas) — ~100 abas × 12/h. Agora atualiza ao entrar,
-  // ao clicar no contador e quando a aba volta a ficar visível (no máx. a cada 30 min).
-  _atualizarContadorOnline();
-  clearInterval(window._presencaContadorTimer);
-  if (!window._contadorVisivelOuvindo) {
-    window._contadorVisivelOuvindo = true;
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && usuarioAtual && Date.now() - (window._contadorOnlineEm || 0) > 30 * 60 * 1000) {
-        _atualizarContadorOnline();
-      }
-    });
-  }
+  // Presença online, contador e chat foram removidos (dez/2026) para economizar a
+  // cota do Firestore. _presencaInfo continua sendo usado pelo Mural e notificações.
 }
 
-function _pararPresenca(user) {
-  clearInterval(_presencaTimer);
-  clearInterval(window._presencaContadorTimer);
-  _presencaTimer = null;
+function _pararPresenca() {
   _presencaInfo = null;
   window._presencaInfo = null;
-  document.getElementById('online-panel')?.remove();
-  document.getElementById('mensagens-panel')?.remove();
-  if (user) {
-    deleteDoc(doc(db, 'presencas', user.uid)).catch(() => {});
-    deleteDoc(doc(db, 'presencas_pulso', user.uid)).catch(() => {});
-  }
 }
 
-async function _atualizarContadorOnline() {
-  const num = document.getElementById('online-count-num');
-  if (!num) return;
-  window._contadorOnlineEm = Date.now();
-  try {
-    const cutoff = new Date(Date.now() - PRESENCA_TOLERANCIA_MS);
-    const q = query(collection(db, 'presencas_pulso'), where('ts', '>', cutoff));
-    const snap = await getCountFromServer(q);
-    num.textContent = snap.data().count;
-  } catch (_) { num.textContent = '—'; }
-}
-
-// ── Painel de detalhamento (clique no contador) ──
-window._toggleOnlinePanel = async function () {
-  const existente = document.getElementById('online-panel');
-  if (existente) { existente.remove(); return; }
-  if (!usuarioAtual) return;
-  _atualizarContadorOnline();
-
-  const cutoff = new Date(Date.now() - PRESENCA_TOLERANCIA_MS);
-  const cutoffMs = cutoff.getTime();
-  let itens = [];
-  try {
-    const snap = await getDocs(query(collection(db, 'presencas'), where('updatedAt', '>', cutoff)));
-    snap.forEach(d => {
-      const p = d.data();
-      if ((p.updatedAt?.toMillis?.() || 0) >= cutoffMs) itens.push(p);
-    });
-  } catch (e) { console.error('Erro ao carregar presenças:', e); }
-
-  const SR_NOME_CURTO = {
-    SR01: 'Grande Florianópolis', SR02: 'Sul', SR03: 'Norte', SR04: 'Vale do Itajaí',
-    SR05: 'Serrana', SR06: 'Oeste', SR07: 'Médio Vale', SR08: 'Planalto Norte'
-  };
-  const nomeRegional = cod => SR_NOME_CURTO[cod] || window.SR_INFO?.[cod]?.nome || cod;
-  const n2 = n => String(n).padStart(2, '0');
-  const funcaoPrimaria = { super: 'Superintendente', dir: 'Diretor(a)', cpen: 'Coordenador de Execução Penal' };
-  const rotuloBadge = { crv: 'DPP', servidor: 'Servidor' };
-  const souDpp = _presencaInfo?.tipo === 'crv';
-  const linha = p => {
-    const funcao = funcaoPrimaria[p.perfil];
-    const principal = escHtml(funcao || p.nome || p.email);
-    const secundario = funcao ? '' : (rotuloBadge[p.perfil] || '');
-    const mostrarMsg = souDpp && p.email !== usuarioAtual?.email?.toLowerCase();
-    return `
-    <div style="display:flex;align-items:center;gap:8px;padding:5px 6px 5px 24px;border-radius:6px;">
-      <span style="width:6px;height:6px;border-radius:50%;background:#22c55e;flex-shrink:0;"></span>
-      <span title="${principal}" style="font-size:.78rem;color:var(--cinza-900,#1a1a17);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${principal}</span>
-      ${mostrarMsg ? `<span data-email="${escHtml(p.email)}" onclick="window._abrirConversaOnline && window._abrirConversaOnline(this.dataset.email)" title="Mandar mensagem" style="font-size:.72rem;flex-shrink:0;opacity:.55;cursor:pointer;">💬</span>` : ''}
-      ${secundario ? `<span style="font-size:.62rem;color:var(--cinza-500,#8b897f);margin-left:auto;flex-shrink:0;">${secundario}</span>` : ''}
-    </div>`;
-  };
-  const listaOu = lista => lista.length ? lista.map(linha).join('')
-    : `<div style="font-size:.72rem;color:var(--cinza-500,#8b897f);padding:5px 6px 5px 24px;">Ninguém online no momento.</div>`;
-
-  let _grupoSeq = 0;
-  const linhaGrupo = (nivel, label, count, conteudoHtml) => {
-    label = escHtml(label);
-    const id = 'online-grp-' + (_grupoSeq++);
-    return `
-    <div>
-      <div class="online-grupo-row" data-nivel="${nivel}" data-alvo="${id}" style="display:flex;align-items:center;gap:6px;padding:6px;border-radius:6px;cursor:pointer;">
-        <span data-seta="${id}" style="display:inline-block;font-size:.6rem;color:var(--cinza-500,#8b897f);transition:transform .15s;flex-shrink:0;">▸</span>
-        <span title="${label}" style="font-size:.72rem;font-weight:600;color:var(--cinza-800,#38372f);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${label}</span>
-        <span style="font-size:.64rem;font-weight:700;color:var(--cinza-500,#8b897f);margin-left:auto;flex-shrink:0;">${n2(count)}</span>
-      </div>
-      <div id="${id}" class="online-grupo-conteudo" style="display:none;">${conteudoHtml}</div>
-    </div>`;
-  };
-
-  // Conteúdo de uma regional: pessoas ligadas direto à SR + uma linha por unidade
-  const conteudoRegional = sr => {
-    const direto = itens.filter(p => p.srCod === sr && !p.unidadeEmail);
-    const unidades = (window.UNIDADES || []).filter(u => u.sr === sr);
-    return listaOu(direto) + unidades.map(u => {
-      const pessoas = itens.filter(p => p.unidadeEmail === u.email);
-      return linhaGrupo(2, u.nome, pessoas.length, listaOu(pessoas));
-    }).join('');
-  };
-
-  // Todo mundo vê a mesma árvore completa (regional → unidade → pessoa)
-  const srCods = Object.keys(window.SR_INFO || {}).sort();
-  let corpo = srCods.map(sr => {
-    const count = itens.filter(p => p.srCod === sr).length;
-    return linhaGrupo(1, `${sr} — ${nomeRegional(sr)}`.toUpperCase(), count, conteudoRegional(sr));
-  }).join('');
-  const dpp = itens.filter(p => p.perfil === 'crv');
-  corpo += `<div style="border-top:1px solid rgba(0,0,0,.08);margin:6px 2px;"></div>`;
-  corpo += linhaGrupo(1, 'SEJURI/DPP', dpp.length, listaOu(dpp));
-
-  const painel = document.createElement('div');
-  painel.id = 'online-panel';
-  painel.className = 'topbar-online-panel';
-  painel.innerHTML = `
-    <div style="font-size:.6rem;color:var(--cinza-500,#8b897f);text-transform:uppercase;letter-spacing:.04em;font-weight:700;padding:2px 4px 6px;">Todas as regionais</div>
-    <div style="max-height:360px;overflow-y:auto;">${corpo}</div>`;
-  document.body.appendChild(painel);
-
-  painel.addEventListener('click', ev => {
-    const row = ev.target.closest('.online-grupo-row');
-    if (!row) return;
-    const alvo = document.getElementById(row.dataset.alvo);
-    const seta = row.querySelector('[data-seta]');
-    const vaiAbrir = alvo.style.display === 'none';
-    const container = row.parentElement.parentElement;
-    container.querySelectorAll(`.online-grupo-row[data-nivel="${row.dataset.nivel}"]`).forEach(r => {
-      if (r !== row) {
-        document.getElementById(r.dataset.alvo).style.display = 'none';
-        r.querySelector('[data-seta]').style.transform = '';
-        r.classList.remove('aberto');
-      }
-    });
-    alvo.style.display = vaiAbrir ? 'block' : 'none';
-    seta.style.transform = vaiAbrir ? 'rotate(90deg)' : '';
-    row.classList.toggle('aberto', vaiAbrir);
-  });
-
-  const chip = document.getElementById('online-chip');
-  if (chip) {
-    const r = chip.getBoundingClientRect();
-    painel.style.top = (r.bottom + 6) + 'px';
-    painel.style.right = (window.innerWidth - r.right) + 'px';
-  }
-  const fechar = ev => {
-    const caminho = ev.composedPath ? ev.composedPath() : [ev.target];
-    if (!caminho.includes(painel) && !caminho.includes(document.getElementById('online-chip'))) {
-      painel.remove();
-      document.removeEventListener('click', fechar);
-    }
-  };
-  setTimeout(() => document.addEventListener('click', fechar), 0);
-};
 
 function _mostrarTopbarUsuario(user, labelOverride) {
   const area = document.getElementById('topbar-user-area');
@@ -540,8 +366,6 @@ function _mostrarTopbarUsuario(user, labelOverride) {
   const iniciais = _iniciaisPerfil(user.email || '');
   const btnSenha = document.getElementById('sidebar-btn-senha');
   if (btnSenha) btnSenha.style.display = '';
-  const btnMsg = document.getElementById('sidebar-btn-mensagens');
-  if (btnMsg) btnMsg.style.display = '';
   const atalhosP = document.getElementById('sidebar-painel-atalhos');
   if (atalhosP) atalhosP.style.display = '';
   const atalhoUs = document.getElementById('sidebar-atalho-usuarios');
@@ -553,14 +377,6 @@ function _mostrarTopbarUsuario(user, labelOverride) {
 
   area.innerHTML = `
     <div class="topbar-user-info">
-      <span id="online-chip" class="topbar-online-chip" title="Usuários Online" onclick="window._toggleOnlinePanel()">
-        <span class="topbar-online-dot"></span>
-        <span id="online-count-num">—</span>
-      </span>
-      <span id="msg-chip" class="topbar-online-chip" title="Menu de Mensagens e Conversas" onclick="window._toggleMensagensPanel && window._toggleMensagensPanel()">
-        <span style="font-size:.8rem;">✉️</span>
-        <span id="msg-count-num" style="display:none;"></span>
-      </span>
       <div id="topbar-painel-seletor-wrap"></div>
       <div class="topbar-user-avatar" style="background:${cor};">${iniciais}</div>
       <span class="topbar-user-nome">${nome}</span>
