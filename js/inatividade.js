@@ -11,7 +11,7 @@
    Incluído em index.html e painel.html; só a janela principal desconecta.
    ============================================================ */
 (function () {
-  const LIMITE_MS = 60 * 60 * 1000;      // 1 hora sem uso
+  const LIMITE_MS = 2 * 60 * 60 * 1000;  // 2 horas sem uso
   const AVISO_MS  = 60 * 1000;           // aviso 1 minuto antes
   const CHAVE     = 'crv_ultima_atividade';
 
