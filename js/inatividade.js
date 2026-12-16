@@ -33,6 +33,25 @@
 
   if (window.top !== window) return;                  // dentro de iframe: só registra uso
 
+  // Site principal (index.html): recarrega sozinho quando há versão nova do firebase.js
+  // (confere no GitHub Pages a cada 15 min — não gasta cota do Firestore). Só recarrega
+  // com a aba escondida, para não interromper ninguém. Vale para computador.
+  (function () {
+    const tag = document.querySelector('script[src*="js/firebase.js?v="]');
+    const minha = tag && (tag.getAttribute('src').match(/v=(\w+)/) || [])[1];
+    if (!minha) return;
+    let nova = false;
+    document.addEventListener('visibilitychange', () => { if (nova && document.hidden) location.reload(); });
+    setInterval(async () => {
+      if (nova) return;
+      try {
+        const html = await (await fetch('index.html?_=' + Date.now(), { cache: 'no-store' })).text();
+        const v = (html.match(/js\/firebase\.js\?v=(\w+)/) || [])[1];
+        if (v && v !== minha) { nova = true; if (document.hidden) location.reload(); }
+      } catch (_) {}
+    }, 15 * 60 * 1000);
+  })();
+
   const logado = () => !!(window._usuarioAtual || window._painelLogado);
   const ultima = () => { try { return parseInt(localStorage.getItem(CHAVE), 10) || Date.now(); } catch (_) { return Date.now(); } };
 

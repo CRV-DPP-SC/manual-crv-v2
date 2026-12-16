@@ -368,9 +368,19 @@ async function _iniciarPresenca(user) {
   _presencaTimer = setInterval(enviarPulso, PRESENCA_INTERVALO_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) enviarPulso(); });
 
+  // Contador "online": cada atualização custa 1 leitura. Antes rodava a cada 5 min em
+  // TODA aba aberta (inclusive esquecidas) — ~100 abas × 12/h. Agora atualiza ao entrar,
+  // ao clicar no contador e quando a aba volta a ficar visível (no máx. a cada 30 min).
   _atualizarContadorOnline();
   clearInterval(window._presencaContadorTimer);
-  window._presencaContadorTimer = setInterval(_atualizarContadorOnline, 5 * 60 * 1000);   // a cada 5 min (economiza a cota do Firestore)
+  if (!window._contadorVisivelOuvindo) {
+    window._contadorVisivelOuvindo = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && usuarioAtual && Date.now() - (window._contadorOnlineEm || 0) > 30 * 60 * 1000) {
+        _atualizarContadorOnline();
+      }
+    });
+  }
 }
 
 function _pararPresenca(user) {
@@ -390,6 +400,7 @@ function _pararPresenca(user) {
 async function _atualizarContadorOnline() {
   const num = document.getElementById('online-count-num');
   if (!num) return;
+  window._contadorOnlineEm = Date.now();
   try {
     const cutoff = new Date(Date.now() - PRESENCA_TOLERANCIA_MS);
     const q = query(collection(db, 'presencas_pulso'), where('ts', '>', cutoff));
