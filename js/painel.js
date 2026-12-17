@@ -176,6 +176,7 @@ onAuthStateChanged(auth, async (user) => {
     }
     mostrarPainel();
   } else {
+    _pararConsultaViva(); _pendDocsVivos = null;
     mostrarLogin();
   }
 });
@@ -183,6 +184,7 @@ onAuthStateChanged(auth, async (user) => {
 /* Login removido — autenticação exclusiva pelo site principal (index.html) */
 
 window.fazerLogoutPainel = async function () {
+  _pararConsultaViva(); _pendDocsVivos = null;
   if (_pendenciasUnsub) { _pendenciasUnsub(); _pendenciasUnsub = null; }
   if (_acessosUnsub)   { _acessosUnsub();    _acessosUnsub    = null; }
   localStorage.removeItem('crv_ori_email');
@@ -242,7 +244,45 @@ function _escopoSolicitacoes() {
 // buscar o histórico inteiro do escopo a cada clique (era o que estourava a cota).
 // Qualquer gravação em solicitações feita aqui, ou mudança nas minhas pendências,
 // invalida o cache — então quem assina vê o resultado na hora.
-const CACHE_SOLICITACOES_MS = 3 * 60 * 1000;
+// Com a consulta "viva" (abaixo) os dados já chegam atualizados em tempo real;
+// o cache curto só evita remontar a lista várias vezes no mesmo clique.
+const CACHE_SOLICITACOES_MS = 5 * 1000;
+
+// ── Consulta viva ──────────────────────────────────────────────────
+// Antes, cada clique (Home, abas, dashboard) fazia uma nova leitura de TODOS os
+// documentos do escopo — e cada leitura gasta cota. Agora o painel mantém UMA
+// escuta em tempo real (onSnapshot) para o escopo/período atual: a carga inicial
+// custa os N documentos uma vez; depois o Firestore só cobra o que MUDA. Trocar de
+// aba ou voltar à Home não lê nada de novo. Ao trocar escopo/período, troca a escuta.
+let _vivo = { chave: null, unsub: null, docs: [], pronto: null };
+function _pararConsultaViva() {
+  if (_vivo.unsub) { try { _vivo.unsub(); } catch (_) {} }
+  _vivo = { chave: null, unsub: null, docs: [], pronto: null };
+}
+function _consultaViva(chave, q) {
+  if (_vivo.chave === chave && _vivo.pronto) return _vivo.pronto.then(() => _vivo.docs);
+  _pararConsultaViva();
+  const atual = { chave, unsub: null, docs: [], pronto: null };
+  atual.pronto = new Promise((ok, erro) => {
+    let primeira = true;
+    atual.unsub = onSnapshot(q, snap => {
+      atual.docs = snap.docs;
+      if (primeira) { primeira = false; ok(); }
+      else _transfDocsCache = { local: null, externa: null };   // dados mudaram
+    }, e => {
+      if (_vivo === atual) _vivo = { chave: null, unsub: null, docs: [], pronto: null };
+      if (primeira) { primeira = false; erro(e); }
+    });
+  });
+  _vivo = atual;
+  return atual.pronto.then(() => atual.docs);
+}
+// Minhas pendências: reaproveita o listener que o painel já mantém (sem nova leitura)
+let _pendDocsVivos = null;
+async function _minhasPendenciasDocs() {
+  if (_pendDocsVivos) return _pendDocsVivos;
+  try { return (await getDocs(_qMinhasPendencias())).docs; } catch (_) { return []; }
+}
 let _cacheSol = { chave: null, em: 0, promessa: null };
 function _invalidarSolicitacoes() {
   _cacheSol = { chave: null, em: 0, promessa: null };
@@ -324,10 +364,7 @@ async function _buscarSolicitacoes(esc) {
   const col = collection(db, 'solicitacoes');
   if (esc === null && !_estadoLiberado) {
     // Visão do estado ainda não pedida: só as minhas pendências
-    let docs = [];
-    if (usuarioAtual?.email) {
-      try { docs = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
-    }
+    const docs = usuarioAtual?.email ? await _minhasPendenciasDocs() : [];
     return { docs, size: docs.length, empty: !docs.length, forEach: fn => docs.forEach(fn) };
   }
   const filtroEscopo = esc ? [where(esc[0], 'array-contains', esc[1])] : [];
@@ -343,8 +380,9 @@ async function _buscarSolicitacoes(esc) {
   }
   const filtroData = [where(campo, '>=', ini), ...(fim ? [where(campo, '<', fim)] : [])];
   let docs;
+  const chaveViva = (esc ? esc.join('|') : 'estado') + '|' + _periodo;
   try {
-    docs = (await getDocs(query(col, ...filtroEscopo, ...filtroData))).docs;
+    docs = await _consultaViva(chaveViva, query(col, ...filtroEscopo, ...filtroData));
   } catch (e) {
     // Índice composto ainda não criado/ativo no Firebase: lê o escopo sem filtro de data
     // e filtra aqui, para o painel não parar. O link para criar o índice aparece no console.
@@ -356,8 +394,7 @@ async function _buscarSolicitacoes(esc) {
   }
   if (_periodo === 'janela' && usuarioAtual?.email) {
     // Minhas pendências entram sempre, mesmo com mais de 30 dias
-    let minhas = [];
-    try { minhas = (await getDocs(_qMinhasPendencias())).docs; } catch (_) { /* sem permissão: ignora */ }
+    const minhas = await _minhasPendenciasDocs();
     const porId = new Map(docs.map(d => [d.id, d]));
     minhas.forEach(d => { if (!porId.has(d.id)) porId.set(d.id, d); });
     docs = [...porId.values()];
@@ -373,6 +410,7 @@ function _iniciarListenerPendencias() {
 
   const q = _qMinhasPendencias();
   _pendenciasUnsub = onSnapshot(q, (snap) => {
+    _pendDocsVivos = snap.docs;
     const pendentes = [];
     snap.forEach(d => {
       const s = { id: d.id, ...d.data() };
