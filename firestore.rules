@@ -72,7 +72,7 @@ service cloud.firestore {
       return meuEmail() in aliasDiretor() ? aliasDiretor()[meuEmail()] : meuEmail();
     }
     // 'sr01@…' ou 'sr01sr@…' → 'sr01sr@pp.sc.gov.br'; 'cogri@…' → 'cogridir@…'
-    // (endereço único da pessoa nas conversas)
+    // (endereço único da pessoa nas assinaturas)
     function canonico(e) {
       return e.lower() in aliasDiretor() ? aliasDiretor()[e.lower()]
            : ehEmailSR(e.lower()) ? 'sr' + e.lower().split('@')[0].split('sr')[1] + 'sr@pp.sc.gov.br' : e;
@@ -230,9 +230,8 @@ service cloud.firestore {
     }
 
     // ── Solicitações de assinatura (ofícios) ────────────────────────
-    // ETAPA INTERMEDIÁRIA: leitura ainda aberta a todos os membros porque o
-    // Painel busca a coleção inteira. Na Fase 1 as buscas passam a filtrar
-    // pelos envolvidos e esta leitura será restringida.
+    // Leitura aberta a todos os membros (o Painel carrega os últimos 30 dias e
+    // consulta o histórico mês a mês).
     //
     // ATENÇÃO: as permissões de "update" abaixo se SOMAM (basta uma liberar).
     // Por isso cada uma limita exatamente os campos que pode mudar, e nenhuma
@@ -387,86 +386,6 @@ service cloud.firestore {
       allow create: if isCRV() && request.resource.data.porEmail == meuEmail();
     }
 
-    // ── Presença (usuários online) ──────────────────────────────────
-    match /presencas/{uid} {
-      allow read: if membro();
-      allow write: if logado() && request.auth.uid == uid;
-    }
-    match /presencas_pulso/{uid} {
-      allow read: if membro();
-      allow write: if logado() && request.auth.uid == uid;
-    }
-
-    // ── Mensagens ───────────────────────────────────────────────────
-    function msgEhInstitucional(email) {
-      return ehEmailSR(email)
-          || email.matches('^.+(cpen|dir)@pp[.]sc[.]gov[.]br$');
-    }
-    // Sou eu? (o Superintendente aparece nas conversas sempre como sr0Xsr@)
-    function souEu(e) {
-      return e == request.auth.token.email || ((isSR() || isDir()) && e == canonico(meuEmail()));
-    }
-    function souParticipante(participantes) {
-      return request.auth.token.email in participantes
-          || ((isSR() || isDir()) && canonico(meuEmail()) in participantes);
-    }
-    function outroParticipante(participantes) {
-      return souEu(participantes[0]) ? participantes[1] : participantes[0];
-    }
-    function parValido(outro) {
-      return isCRV()
-        || ((isSR() || isGestor()) && msgEhInstitucional(outro))
-        || (unidadeDoServidor() != '' && (
-             outro == unidadeDoServidor().split('@')[0] + 'cpen@pp.sc.gov.br' ||
-             outro == unidadeDoServidor().split('@')[0] + 'dir@pp.sc.gov.br'
-           ));
-    }
-    function podeReceberRecado(r) {
-      return (r.destinoTipo == 'unidade'
-               && ((isGestor() && r.destino == unidadeDoGestor()) || unidadeDoServidor() == r.destino))
-          || (r.destinoTipo == 'regional' && isSR() && r.destino == srDoSuperintendente());
-    }
-    function recadoValido(recadoId, meuOutro) {
-      let r = get(/databases/$(database)/documents/recados/$(recadoId)).data;
-      return canonico(r.de) == meuOutro && podeReceberRecado(r);
-    }
-
-    match /recados/{id} {
-      allow create: if membro()
-        && request.resource.data.de == request.auth.token.email
-        && request.resource.data.destinoTipo in ['unidade', 'regional']
-        && request.resource.data.texto is string
-        && request.resource.data.texto.size() > 0
-        && request.resource.data.texto.size() < 2000;
-      allow read: if membro() && (
-        resource.data.de == request.auth.token.email || podeReceberRecado(resource.data)
-      );
-      // Marcar como lido: só o campo lidoPor, e só a própria marcação
-      allow update: if membro() && podeReceberRecado(resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lidoPor']);
-      allow delete: if false;
-    }
-
-    match /conversas/{id} {
-      allow read, update: if membro() && souParticipante(resource.data.participantes);
-      allow create: if membro()
-        && souParticipante(request.resource.data.participantes)
-        && request.resource.data.participantes.size() == 2
-        && (
-          request.resource.data.origemRecado == null
-            ? parValido(outroParticipante(request.resource.data.participantes))
-            : recadoValido(request.resource.data.origemRecado, outroParticipante(request.resource.data.participantes))
-        );
-
-      match /mensagens/{msgId} {
-        allow read: if membro()
-          && souParticipante(get(/databases/$(database)/documents/conversas/$(id)).data.participantes);
-        allow create: if membro()
-          && souParticipante(get(/databases/$(database)/documents/conversas/$(id)).data.participantes)
-          && request.resource.data.de == request.auth.token.email;
-      }
-    }
-
     // ── Antecipação de Benefícios ───────────────────────────────────
     // Status público (sem dados sensíveis): o formulário sabe quais unidades já responderam
     match /beneficios_status/{slug} {
@@ -565,6 +484,9 @@ service cloud.firestore {
       allow create: if escalaUsuario() && request.resource.data.email == meuEmail();
       allow delete: if escalaUsuario() && resource.data.email == meuEmail();
     }
+
+    // presencas, presencas_pulso, recados e conversas/mensagens: recursos
+    // retirados do site em 17/12/2026 — sem regra, ficam negados a todos.
 
     // sistema_estado (bot de notificações): sem acesso pelo site — o bot usa
     // conta de serviço, que não passa por estas regras.
